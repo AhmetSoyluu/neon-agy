@@ -27,10 +27,19 @@ type mediaRequest struct {
 type mediaReply struct {
 	Slot      int
 	Read      bool
+	Windows   []readWindow
 	Response  string
 	Usage     json.RawMessage
 	Error     string
 	Exhausted bool
+}
+
+// Report only completed reads on the staged file. Never expose paths or
+// unrelated tool parameters to the caller.
+type readWindow struct {
+	StartTime     int
+	EndTime       int
+	ContentLayers []string
 }
 
 var geminiID = regexp.MustCompile("^gemini-[a-z0-9.-]{1,80}$")
@@ -207,7 +216,10 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 		return nil
 	}
 	var info struct {
-		Parameters struct{ Path, AbsolutePath, FilePath string }
+		Parameters struct {
+			Path, AbsolutePath, FilePath string
+			VideoOptions                 *readWindow
+		}
 	}
 	bad := errors.New("beklenmeyen araç veya dosya erişimi, medya yanıtı reddedildi")
 	if (e.Step.Tool != "read_file" && e.Step.Tool != "view_file") || json.Unmarshal(e.Step.Info, &info) != nil {
@@ -241,6 +253,9 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 	}
 	if e.Step.State == "DONE" {
 		r.Read = true
+		if info.Parameters.VideoOptions != nil {
+			r.Windows = append(r.Windows, *info.Parameters.VideoOptions)
+		}
 	}
 	return nil
 }

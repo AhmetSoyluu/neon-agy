@@ -7,6 +7,7 @@ Antigravity işlemlerini Neon yürütür. Komutları neon kulak-goz ile açın.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -26,6 +27,12 @@ from datetime import datetime
 from pathlib import Path
 
 PAKET = Path(__file__).resolve().parent
+# Python -I omits the script directory. Only add the embedded, freshly extracted
+# package. The current project and its Python modules must stay out of sys.path.
+if sys.flags.isolated:
+    sys.path.insert(0, str(PAKET))
+import youtube_kaynak as yt
+
 ISTEK_KLASORU = PAKET / "istekler"
 VARSAYILAN_MODEL = "gemini-4-neon-high"
 MODEL_ORTAM = "KULAK_GOZ_MODEL"
@@ -205,6 +212,10 @@ def arac(ad):
     shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası) ve göreli PATH
     girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da ffprobe.exe çalışırdı. Burada
     yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    if ad == "yt-dlp" and os.environ.get("NEON_KG_YTDLP"):
+        yerel = Path(os.environ["NEON_KG_YTDLP"])
+        if yerel.is_absolute() and yerel.is_file():
+            return str(yerel)
     if ad in ("ffmpeg", "ffprobe") and os.environ.get("NEON_KG_FFMPEG"):
         yerel = Path(os.environ["NEON_KG_FFMPEG"]) / (ad + ".exe")
         if yerel.is_absolute() and yerel.is_file():
@@ -218,7 +229,7 @@ def arac(ad):
         burasi = None
     adlar = [ad]
     if os.name == "nt":
-        uzantilar = [u for u in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        uzantilar = [".exe"]
         if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
             adlar = [ad + u for u in uzantilar]
     for girdi in yol_listesi.split(os.pathsep):
@@ -300,7 +311,7 @@ def neon_iste(neon, islem, veri, sure):
 def kaynak_bilgisi(yol):
     _, ffprobe = ffmpeg_gerekli()
     kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
-                           "format=format_name,duration,start_time:stream=codec_type:stream_disposition=attached_pic",
+                           "format=format_name,duration,start_time:stream=codec_type,duration:stream_disposition=attached_pic",
                            "-of", "json", str(yol)])
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
@@ -318,18 +329,24 @@ def kaynak_bilgisi(yol):
     if not math.isfinite(sure) or sure <= 0:
         raise Hata(f"Dosyanın süresi okunamadı: {yol}")
     video = ses = False
+    sureler = {}
     for akis in veri.get("streams", []):
-        if akis.get("codec_type") == "audio":
+        tip = akis.get("codec_type")
+        if tip == "audio":
             ses = True
-        if akis.get("codec_type") == "video" and not (akis.get("disposition") or {}).get("attached_pic"):
+        elif tip == "video" and not (akis.get("disposition") or {}).get("attached_pic"):
             video = True
+        else:
+            continue
+        if akis.get("duration") is not None:
+            sureler.setdefault("ses_sure" if tip == "audio" else "video_sure", zaman_oku(akis["duration"]))
     try:
         baslangic = float(veri["format"].get("start_time") or 0)
     except (TypeError, ValueError):
         baslangic = 0.0
     if not math.isfinite(baslangic):
         baslangic = 0.0
-    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic}
+    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic, **sureler}
 
 
 def kaynak_girdisi(kaynak, bicim):
@@ -536,7 +553,7 @@ def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
     return None if None in sonuclar else True
 
 
-def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
+def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofset=0):
     """Modelin okuyabileceği dilim kopyalarını üretir, plan sözlüğünü döndürür."""
     kaynak = Path(kaynak).expanduser().resolve()
     if not kaynak.is_file():
@@ -573,7 +590,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
             return eski
     # Dilimler yeniden yazılırken yarıda kalan bir iş eski planı geçerli göstermesin.
     plan_yolu.unlink(missing_ok=True)
-    uzun = bilgi["sure"] >= 3600
+    uzun = bilgi["sure"] + saat_ofset >= 3600
     dilimler = []
     sure = bilgi["sure"]
     araliklar = dilim_plani(sure, ayar["dilim"], ayar["ortusme"])
@@ -592,7 +609,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                        else (yazi_eni(sure_metni(0, uzun), 3) + 12, 7 * 3 + 12))
             en, boy = en + en % 2, boy + boy % 2  # yuv420p çift boyut ister
             kod = ffmpeg_boru(_saat_komutu(ffmpeg, en, boy, saat, 30 if tur == "ses" else 18),
-                              saat_kareleri(en, boy, int(bas), adet, uzun), gunluk, zaman_asimi)
+                              saat_kareleri(en, boy, int(bas + saat_ofset), adet, uzun), gunluk, zaman_asimi)
         if kod == 0:
             komut = (_ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bilgi["bicim"]) if tur == "ses"
                      else _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti,
@@ -726,7 +743,32 @@ def okuma_araligi(sure, video):
             "These offsets are relative to this file, independent of the on-screen clock.")
 
 
-def tek_cagri(neon, model, istem, cwd, dosya, zaman_asimi):
+def okuma_kaniti(pencereler, sure_ms):
+    """Each requested layer must cover the entire clip. Overlap cannot make up for gaps."""
+    if not isinstance(pencereler, list) or not pencereler:
+        return None
+    for katman in ("frames", "audio"):
+        araliklar = []
+        for p in pencereler:
+            if not isinstance(p, dict) or not isinstance(p.get("ContentLayers"), list):
+                return None
+            if katman not in p["ContentLayers"]:
+                continue
+            a, b = p.get("StartTime"), p.get("EndTime")
+            if type(a) is not int or type(b) is not int or not 0 <= a < b:
+                return None
+            araliklar.append((a, b))
+        son = 0
+        for a, b in sorted(araliklar):
+            if a > son:
+                return None
+            son = max(son, b)
+        if son < sure_ms:
+            return None
+    return {"ses": True, "goruntu": True, "sure_ms": sure_ms, "okuma_sayisi": len(pencereler)}
+
+
+def tek_cagri(neon, model, istem, cwd, dosya, zaman_asimi, kesit=False):
     """Yalnız doğrulanmış dosya okumasına dayanan son yanıtı kabul et."""
     t0 = time.monotonic()
     yol = Path(cwd) / dosya
@@ -734,17 +776,29 @@ def tek_cagri(neon, model, istem, cwd, dosya, zaman_asimi):
     if not bilgi["video"] and not bilgi["ses"]:
         raise Hata("Gönderilecek dosyada ses veya görüntü bulunamadı.")
     ilk, _, gorev = istem.partition("\n\n")
-    istem = "\n\n".join([ilk, okuma_araligi(bilgi["sure"], bilgi["video"]), gorev])
+    aralik = okuma_araligi(bilgi["sure"], bilgi["video"])
+    if kesit:
+        aralik += (" Explicitly set VideoOptions.ContentLayers to [\"frames\", \"audio\"] in every read. "
+                   "Set StartTime and EndTime in milliseconds on each window to cover the entire file without gaps.")
+    istem = "\n\n".join([ilk, aralik, gorev])
     veri = {"model": model, "file": str(yol), "prompt": istem, "seconds": zaman_asimi}
     sonuc = neon_iste(neon, "oku", veri, 3 * (zaman_asimi + 120))
     hata = sonuc.get("Error")
     tamam = bool(sonuc.get("Read") and sonuc.get("Response") and not hata)
+    kanit = None
+    if kesit and tamam:
+        kanit = okuma_kaniti(sonuc.get("Windows"), max(1, int(bilgi["sure"] * 1000)))
+        if not kanit:
+            tamam = False
+            hata = "Kesitin tamamında ses ve görüntü okuması doğrulanamadı. Yanıt kullanılmadı."
     kayit = {"durum": "tamam" if tamam else "hata", "hesap": sonuc.get("Slot"),
              "okundu": tamam, "yanit": sonuc.get("Response") if tamam else None,
              "kullanim": sonuc.get("Usage"), "sure_sn": round(time.monotonic() - t0, 1),
              "model": model, "kota": bool(sonuc.get("Exhausted"))}
     if not tamam:
         kayit["hata"] = hata or "Neon dosyanın okunduğunu doğrulayamadı."
+    if kanit:
+        kayit["kanit"] = kanit
     return kayit
 
 
@@ -863,6 +917,10 @@ def bulgular_md(rapor):
                 f"- İstek: {rapor['istek']}", f"- Model: {rapor['model']}",
                 f"- Tarih: {rapor['olusturma']}",
                 f"- Dilim: {len(rapor['dilimler'])}, bulgu: {len(rapor['bulgular'])}", ""]
+    if "baslangic" in rapor and "bitis" in rapor:
+        bas = rapor["baslangic"]
+        aralik = f"{sure_metni(bas)}–{sure_metni(rapor['bitis'])}"
+        satirlar[0] = f"# YouTube · [{aralik}]({rapor['kaynak']}&t={int(bas)}s)"
     sorunlu = [d for d in rapor["dilimler"] if d["durum"] != "tamam"]
     ihlalli = [d for d in rapor["dilimler"] if d.get("ihlal")]
     if sorunlu or ihlalli:
@@ -881,6 +939,8 @@ def bulgular_md(rapor):
         an = b.get("an") or "?"
         if b.get("bitis_an"):
             an += f"-{b['bitis_an']}"
+        if b.get("baglanti"):
+            an = f"[{an}]({b['baglanti']})"
         if b.get("ihlal"):
             an += " (ihlal)"
         not_metni = b["not"]
@@ -920,7 +980,7 @@ def model_sec(arg):
     return arg or os.environ.get(MODEL_ORTAM) or VARSAYILAN_MODEL
 
 
-def incele(komut, args):
+def incele(komut, args, video=None):
     """dinle ve izle'nin ortak akışı. Çıkış kodu döndürür."""
     tur = "ses" if komut == "dinle" else "video"
     if args.soru and args.istek:
@@ -948,23 +1008,33 @@ def incele(komut, args):
             ayar["saat"] = True
         if args.yukseklik:
             ayar["yukseklik"] = args.yukseklik
-    plan = hazirla(args.dosya, args.is_klasoru, tur, ayar)
+    if video:
+        plan = youtube_plani(video, args, tur, ayar)
+        if args.kuru:
+            return youtube_onizleme(plan, args.json)
+    else:
+        plan = hazirla(args.dosya, args.is_klasoru, tur, ayar, sessiz=args.json)
     klasor = Path(plan["klasor"])
     # Kaynak ya da ayar değişirse eski cevaplar yeniden kullanılmaz.
     kimlik = hashlib.sha256(json.dumps([govde, model, args.dil, tarz, plan.get("imza")], ensure_ascii=False,
-                                       sort_keys=True, default=str).encode()).hexdigest()[:6]
+                                       sort_keys=True, default=str).encode()).hexdigest()[:16 if video else 6]
     guvenli_ad = re.sub(r"[^\w.-]+", "-", istek_adi)
     sonuc_kok = klasor / f"{guvenli_ad}-{kimlik}"
     sonuc_kok.mkdir(parents=True, exist_ok=True)
     dilimler = plan["dilimler"]
-    print(f"{len(dilimler)} dilim · {model}. "
+    yaz = lambda *a, **kw: print(*a, file=sys.stderr if args.json else sys.stdout, **kw)
+    yaz(f"{len(dilimler)} dilim · {model}. "
           + ("Kuru çalışma. Google'a dosya gönderilmez." if args.kuru
              else "Yalnızca yeniden incelenen dilimler Neon üzerinden Google'a gönderilir."))
     if args.kuru:
-        print("\n--- ilk dilimin istek metni ---\n" + istem_kur(govde, dilimler[0]["dosya"], plan, dilimler[0],
-                                                              args.dil, tarz))
+        if args.json:
+            print(json.dumps({"kaynak": plan["kaynak"], "istek_sayisi": len(dilimler),
+                              "okundu": False, "durum": "plan"}, ensure_ascii=False))
+        else:
+            print("\n--- ilk dilimin istek metni ---\n" + istem_kur(govde, dilimler[0]["dosya"], plan,
+                                                                  dilimler[0], args.dil, tarz))
         return 0
-    dur = False
+    dur = ""
 
     def is_yap(dilim):
         nonlocal dur
@@ -975,17 +1045,30 @@ def incele(komut, args):
                 # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
                 if (eski.get("durum") == "tamam" and eski.get("okundu") is True
                         and eski.get("hesap") in (1, 2, 3) and not eski.get("ihlal")
+                        and (not video or (isinstance(eski.get("kanit"), dict)
+                                          and eski["kanit"].get("ses") is True
+                                          and eski["kanit"].get("goruntu") is True))
                         and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None):
                     return dilim, eski, True
             except ValueError:
                 pass
         if dur:
-            return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, False
+            return dilim, {"durum": "atlandi", "hata": dur}, False
         istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz)
-        kayit = tek_cagri(neon, model, istem, klasor, dilim["dosya"], args.zaman_asimi)
-        dur = kayit.get("kota", False)
+        try:
+            with contextlib.ExitStack() as stack:
+                calisma = stack.enter_context(youtube_dilimi(video, plan, dilim)) if video else klasor
+                kayit = tek_cagri(neon, model, istem, calisma, dilim["dosya"], args.zaman_asimi,
+                                  kesit=video is not None)
+            if kayit.get("kota"):
+                dur = "kota dolduğu için çağrılmadı"
+        except (yt.BaglantiHatasi, Hata) as hata:
+            if not video:
+                raise
+            dur = "önceki dilim işlenemediği için bekliyor"
+            kayit = {"durum": "hata", "okundu": False, "hata": str(hata)}
         yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"  dilim {dilim['no']} · hesap {kayit.get('hesap') or '-'} · {kayit['durum']}", flush=True)
+        yaz(f"  dilim {dilim['no']} · hesap {kayit.get('hesap') or '-'} · {kayit['durum']}", flush=True)
         return dilim, kayit, False
 
     # Neon her dilimde kotayı denetler. Sonraki dilime geçmeden önce sonucu sakla.
@@ -995,6 +1078,10 @@ def incele(komut, args):
         aralik = f"{sure_metni(dilim['baslangic'])}-{sure_metni(dilim['bitis'])}"
         satir = {"no": dilim["no"], "aralik": aralik, "durum": kayit.get("durum", "hata"),
                  "onbellek": atlandi, "hesap": kayit.get("hesap"), "okundu": kayit.get("okundu", False)}
+        if kayit.get("kanit"):
+            satir["kanit"] = dict(kayit["kanit"])
+            if tur == "ses":
+                satir["kanit"].update(goruntu=False, zaman_gostergesi=True)
         if kayit.get("ihlal"):
             satir["ihlal"] = ", ".join(sorted({str(a.get("ad")) for a in kayit["ihlal"]}))
         if kayit.get("hata"):
@@ -1013,28 +1100,165 @@ def incele(komut, args):
     rapor = {"surum": 1, "kaynak": plan["kaynak"], "tur": tur, "istek": istek_adi, "model": model,
              "dil": args.dil, "tarz": bool(tarz), "olusturma": datetime.now().isoformat(timespec="seconds"),
              "token": token, "dilimler": dilim_raporu, "bulgular": birlestir(tum)}
+    basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
+    if video:
+        rapor.update(youtube_ozeti(plan))
+        for b in rapor["bulgular"]:
+            t = b.get("an_sn")
+            if (t is not None and plan["baslangic"] <= t < plan["bitis"] and
+                    b.get("zaman_notu") not in ("dilim_disi", "saat_aralik_disi")):
+                b["baglanti"] = f"{video.bag.url}&t={int(t)}s"
+    rapor.update(durum="eksik" if basarisiz else "tamam", okundu=not basarisiz)
     (sonuc_kok / "bulgular.json").write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
     (sonuc_kok / "bulgular.md").write_text(bulgular_md(rapor), encoding="utf-8")
-    basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
+    if args.json or args.komut == "sor":
+        rapor["rapor"] = str(sonuc_kok / "bulgular.md")
+        rapor["yanit"] = "\n".join(f"{d['aralik']} · {d['ozet']}" for d in dilim_raporu if d.get("ozet"))
+        print(json.dumps(rapor, ensure_ascii=False, indent=1) if args.json else rapor["yanit"])
     hazir = sum(d["onbellek"] for d in dilim_raporu)
     bekleyen = sum(d["durum"] == "atlandi" for d in dilim_raporu)
-    print(f"{len(dilimler) - hazir - bekleyen} yeni inceleme · {hazir} önbellekten · {bekleyen} bekliyor")
-    print(f"{len(rapor['bulgular'])} bulgu · önbellek dahil yaklaşık {token} token. Rapor: {sonuc_kok / 'bulgular.md'}")
+    yaz(f"{len(dilimler) - hazir - bekleyen} yeni inceleme · {hazir} önbellekten · {bekleyen} bekliyor")
+    yaz(f"{len(rapor['bulgular'])} bulgu · önbellek dahil yaklaşık {token} token. Rapor: {sonuc_kok / 'bulgular.md'}")
     for d in basarisiz:
-        print(f"UYARI: dilim {d['no']} {d['durum']}: {d.get('hata', '')}".rstrip())
+        yaz(f"UYARI: dilim {d['no']} {d['durum']}: {d.get('hata', '')}".rstrip())
     for d in dilim_raporu:
         if d.get("ihlal"):
-            print(f"UYARI: dilim {d['no']} modelde araç ihlali: {d['ihlal']}")
+            yaz(f"UYARI: dilim {d['no']} modelde araç ihlali: {d['ihlal']}")
     if basarisiz:
-        print("Yeniden çalıştırınca biten dilimler atlanır, yalnız eksikler sorulur.")
+        yaz("Yeniden çalıştırınca biten dilimler atlanır, yalnız eksikler sorulur.")
         return 2
     return 0
 
 
+# ---------------------------------------------------------------- YouTube
+
+def youtube_dizini(video):
+    return Path.home() / "kulak-goz-is" / ("youtube-" + video.bag.kimlik)
+
+
+def youtube_plani(video, args, tur, ayar):
+    """A remote plan is stable across temporary downloads and account changes."""
+    toplam = video.toplam
+    bas = yt.zaman(args.baslangic) if args.baslangic is not None else video.bag.baslangic
+    son = round(bas + yt.zaman(args.sure), 3) if args.sure is not None else toplam
+    if bas >= toplam or son <= bas or son > toplam or son - bas > EN_UZUN_SURE:
+        raise Hata(f"Aralık geçersiz. Video {sure_metni(toplam)} uzunluğunda. Başlangıç ve süreyi kontrol edin.")
+    ayar = {**(AYAR_SES if tur == "ses" else AYAR_VIDEO), **ayar}
+    if ayar["dilim"] > (1200 if tur == "ses" else 600):
+        raise Hata("YouTube için görüntü dilimi en çok 600, ses dilimi en çok 1200 saniye olabilir.")
+    araliklar = dilim_plani(son - bas, ayar["dilim"], ayar["ortusme"])
+    dilimler = [{"no": i, "dosya": "dilim-01.mp4", "baslangic": round(bas + a, 3),
+                 "bitis": round(bas + b, 3)} for i, (a, b) in enumerate(araliklar, 1)]
+    klasor = Path(args.is_klasoru).expanduser().resolve() if args.is_klasoru else youtube_dizini(video)
+    imza = {"kaynak": video.bag.url, "baslangic": bas, "bitis": son, "toplam": toplam, "tur": tur,
+            "ayar": ayar, "surum": 1}
+    return {**imza, "sure": son - bas, "dilimler": dilimler, "imza": imza, "klasor": str(klasor / tur),
+            "saatli": tur == "ses" or bool(ayar.get("saat"))}
+
+
+def youtube_ozeti(plan):
+    return {**{k: plan[k] for k in ("kaynak", "toplam", "baslangic", "bitis", "tur")},
+            "istek_sayisi": len(plan["dilimler"])}
+
+
+def youtube_onizleme(plan, as_json):
+    ozet = youtube_ozeti(plan)
+    if as_json:
+        print(json.dumps({**ozet, "durum": "plan", "okundu": False}, ensure_ascii=False))
+    else:
+        print(f"YouTube · {sure_metni(plan['toplam'])} · {plan['tur']} · "
+              f"{sure_metni(plan['baslangic'])}–{sure_metni(plan['bitis'])} · "
+              f"{ozet['istek_sayisi']} dilim. Medya indirilmedi ve model çağrılmadı.")
+    return 0
+
+
+@contextlib.contextmanager
+def youtube_kesit(video, bas, son, tur):
+    with tempfile.TemporaryDirectory(prefix="Neon-YT-") as gecici:
+        kaynak = video.indir(gecici, bas, son, tur)
+        bilgi = kaynak_bilgisi(kaynak)
+        if bilgi["bicim"] not in ("mov", "mp4", "m4a"):
+            raise Hata("Beklenmeyen YouTube medya biçimi.")
+        if tur != "ses" and not bilgi["video"]:
+            raise Hata("YouTube kesitinde görüntü bulunamadı.")
+        if tur != "kare" and not bilgi["ses"]:
+            raise Hata("YouTube kesitinde ses bulunamadı. Yalnız görüntü için kare komutunu kullanın.")
+        # YouTube advertises whole seconds. Allow rounding only at the end.
+        tolerans = 1.1 if son == video.toplam else 0.35
+        sureler = [bilgi["sure"]]
+        if tur != "kare":
+            sureler.append(bilgi.get("ses_sure", bilgi["sure"]))
+        if tur != "ses":
+            sureler.append(bilgi.get("video_sure", bilgi["sure"]))
+        if any(s is None or s <= 0 or abs(s - (son - bas)) > tolerans for s in sureler):
+            raise Hata("YouTube kesitinin süresi istenen aralıkla uyuşmuyor. Kesit kullanılmadı.")
+        yield kaynak
+
+
+@contextlib.contextmanager
+def youtube_dilimi(video, plan, dilim):
+    bas, son = dilim["baslangic"], dilim["bitis"]
+    with youtube_kesit(video, bas, son, plan["tur"]) as kaynak:
+        ayar = {**plan["ayar"], "dilim": max(30, math.ceil(son - bas) + 2), "ortusme": 0}
+        kopya = hazirla(kaynak, kaynak.parent, plan["tur"], ayar, sessiz=True, saat_ofset=bas)
+        if len(kopya["dilimler"]) != 1:
+            raise Hata("Kesit tek dilime dönüştürülemedi.")
+        yield Path(kopya["klasor"])
+
+
+def youtube_sor(args, video):
+    plan = youtube_plani(video, args, "video", {})
+    if args.kuru:
+        return youtube_onizleme(plan, args.json)
+    if len(plan["dilimler"]) == 1:
+        with youtube_kesit(video, plan["baslangic"], plan["bitis"], "video") as kaynak:
+            if kaynak.stat().st_size <= BOYUT_SINIRI:
+                return komut_sor(args, kaynak, plan)
+    # Do not answer a question on the whole recording from only its opening.
+    uzun = ayristirici().parse_args(["izle", video.bag.url])
+    vars(uzun).update(vars(args))
+    return incele("izle", uzun, video)
+
+
+def youtube_kareleri(video, anlar, hedef, cevre):
+    if any(zaman_oku(t) is None or not isinstance(t, (int, float)) or t >= video.toplam for t in anlar):
+        raise Hata("Kare zamanı videonun içinde olmalı.")
+    hedef = hedef or youtube_dizini(video) / "kareler"
+    anlar = sorted({round(max(0, min(t + d, video.toplam - 0.05)), 3)
+                    for t in anlar for d in (-cevre, 0, cevre)})
+    # Group close timestamps. Two far-apart frames should not fetch a whole movie.
+    gruplar = []
+    for an in anlar:
+        if not gruplar or an - gruplar[-1][0] > 30:
+            gruplar.append([])
+        gruplar[-1].append(an)
+    cikanlar = []
+    for grup in gruplar:
+        bas, son = max(0, grup[0] - 1), min(video.toplam, grup[-1] + 1)
+        with youtube_kesit(video, bas, son, "kare") as kaynak:
+            cikanlar += kare_cikar(kaynak, [an - bas for an in grup], hedef, ofset=bas)
+    return cikanlar
+
+
+def youtube_ac(args):
+    girdi = getattr(args, "dosya", None) or getattr(args, "video", None)
+    bag = yt.ayristir(girdi) if girdi else None
+    if not bag:
+        if getattr(args, "baslangic", None) is not None or getattr(args, "sure", None) is not None:
+            raise Hata("--baslangic ve --sure YouTube bağlantılarında kullanılır.")
+        return None
+    if args.komut == "hazirla":
+        raise Hata("YouTube hazırlığı otomatiktir. Planı görmek için izle veya dinle ile --kuru kullanın.")
+    ffmpeg, _ = ffmpeg_gerekli()
+    video = yt.YouTube(bag, arac("yt-dlp"), ffmpeg, arac("node"), cocuk_ortami())
+    video.toplam = video.sure_ogren()
+    return video
+
+
 # ---------------------------------------------------------------- sor
 
-def komut_sor(args):
-    kaynak = Path(args.dosya).expanduser().resolve()
+def komut_sor(args, kaynak=None, plan=None):
+    kaynak = kaynak or Path(args.dosya).expanduser().resolve()
     if not kaynak.is_file():
         raise Hata(f"Dosya bulunamadı: {kaynak}")
     if kaynak.suffix.lower() not in DOGRUDAN_UZANTI:
@@ -1057,11 +1281,17 @@ def komut_sor(args):
         # Bağlantı değil kopya: medya klasöründeki dosyaya yazılan hiçbir şey asıl dosyaya ulaşmaz.
         shutil.copyfile(kaynak, gecici / dosya)
         dil = ("Answer in Turkish." if args.dil == "tr" else "Answer in English.")
+        saat = "Give times as m:ss from the start of the file."
+        if plan:
+            saat = (f"This excerpt starts at {sure_metni(plan['baslangic'])} in the original recording. "
+                    "Report times in the original recording. Separate visual observations from what you hear.")
         istem = "\n\n".join([ON_SOZ.format(dosya=dosya), "Question: " + args.soru.strip(),
-                             "Give times as m:ss from the start of the file. If you are not sure, say so. " + dil])
+                             saat + " If you are not sure, say so. " + dil])
         print(f"1 Neon medya isteği (model {model}). Dosya Antigravity üzerinden Google'a gönderilir.",
               file=bilgi_akisi, flush=True)
-        kayit = tek_cagri(neon, model, istem, gecici, dosya, args.zaman_asimi)
+        kayit = tek_cagri(neon, model, istem, gecici, dosya, args.zaman_asimi, kesit=plan is not None)
+        if plan:
+            kayit.update(youtube_ozeti(plan))
     finally:
         shutil.rmtree(gecici, ignore_errors=True)
     if args.json:
@@ -1076,7 +1306,7 @@ def komut_sor(args):
 
 # ---------------------------------------------------------------- kare
 
-def kare_cikar(video, anlar, hedef, cevre=0.0):
+def kare_cikar(video, anlar, hedef, cevre=0.0, ofset=0):
     ffmpeg, _ = ffmpeg_gerekli()
     video = Path(video).expanduser().resolve()
     if not video.is_file():
@@ -1090,18 +1320,19 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
     for an in anlar:
         for t in ([an - cevre, an, an + cevre] if cevre else [an]):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
-            dakika, sn = divmod(t, 60)
+            an_sn = t + ofset
+            dakika, sn = divmod(an_sn, 60)
             yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
             kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}",
                                    *kaynak_girdisi(video, bilgi.get("bicim")), "-frames:v", "1", str(yol)],
                                   zaman_asimi=120)
             if kod != 0 or not yol.is_file():
                 raise Hata(f"{sure_metni(t)} anındaki kare çıkarılamadı: {cikti.strip()[-300:]}")
-            cikanlar.append({"an_sn": round(t, 2), "an": sure_metni(t), "dosya": str(yol)})
+            cikanlar.append({"an_sn": round(an_sn, 2), "an": sure_metni(an_sn), "dosya": str(yol)})
     return cikanlar
 
 
-def komut_kare(args):
+def komut_kare(args, video=None):
     anlar = []
     for metin in args.anlar:
         t = zaman_oku(metin)
@@ -1115,11 +1346,22 @@ def komut_kare(args):
             rapor = json.loads(yol.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise Hata(f"Bulgu dosyası okunamadı: {yol}") from None
-        anlar += [b["an_sn"] for b in rapor.get("bulgular", []) if b.get("an_sn") is not None]
+        if not isinstance(rapor, dict) or not isinstance(rapor.get("bulgular"), list):
+            raise Hata("Geçersiz bulgu dosyası.")
+        if video and rapor.get("kaynak") != video.bag.url:
+            raise Hata("Raporun kaynağı farklı. Aynı YouTube videosuna ait bulguları seçin.")
+        anlar += [b["an_sn"] for b in rapor["bulgular"] if isinstance(b, dict) and b.get("an_sn") is not None]
         hedef = hedef or yol.parent / "kareler"
+    if not anlar and video and video.bag.baslangic:
+        anlar = [video.bag.baslangic]
     if not anlar:
         raise Hata("En az bir an ya da --bulgular ver.")
-    cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef or varsayilan_is_klasoru(Path(args.video).expanduser()) / "kareler", args.cevre)
+    if not math.isfinite(args.cevre) or args.cevre < 0:
+        raise Hata("Kare çevresi sıfır ya da pozitif olmalı.")
+    if video:
+        cikanlar = youtube_kareleri(video, anlar, hedef, args.cevre)
+    else:
+        cikanlar = kare_cikar(args.video, sorted(set(anlar)), hedef or varsayilan_is_klasoru(Path(args.video).expanduser()) / "kareler", args.cevre)
     if args.json:
         print(json.dumps(cikanlar, ensure_ascii=False, indent=1))
     else:
@@ -1145,6 +1387,14 @@ def kontrol_raporu(model):
         ilk = (cikti.strip().splitlines() or [""])[0][:80]
         rapor.append({"ad": ad, "durum": "tamam" if kod == 0 else "hata", "zorunlu": True, "ayrinti": ilk,
                       "cozum": "" if kod == 0 else f"{ad} çalışmıyor; yeniden kur."})
+    okuyucu = arac("yt-dlp")
+    kod, surum = calistir([okuyucu, "--ignore-config", "--no-plugin-dirs", "--version"], 15) if okuyucu else (1, "")
+    rapor.append({"ad": "YouTube", "zorunlu": False, "durum": "tamam" if kod == 0 else "uyari",
+                  "ayrinti": "yt-dlp " + surum.strip()[:30] if kod == 0 else "yt-dlp bulunamadı veya çalışmıyor",
+                  "cozum": "" if kod == 0 else "Neon kurulumunda -YouTube kullanın."})
+    if okuyucu and not arac("node"):
+        rapor.append({"ad": "Node.js", "zorunlu": False, "durum": "uyari", "ayrinti": "bulunamadı",
+                      "cozum": "Bazı YouTube bağlantıları için güncel Node.js gerekebilir."})
     try:
         veri = neon_iste(neon_gerekli(), "kontrol", {"model": model}, 100)
     except Hata as hata:
@@ -1417,8 +1667,16 @@ def komut_sinav(args):
 
 # ---------------------------------------------------------------- giriş
 
+def _aralik(alt):
+    alt.add_argument("--baslangic", help="YouTube başlangıcı (1:23 veya saniye), bağlantıdaki zamanın yerine geçer")
+    alt.add_argument("--sure", help="YouTube kesit uzunluğu (0:25 veya saniye), varsayılan videonun sonuna kadar")
+    alt.add_argument("--json", action="store_true", help="sonucu JSON biçiminde yaz")
+    alt.add_argument("--kuru", action="store_true", help="modeli çağırmadan planla. YouTube için yalnız video bilgisi alınır")
+
+
 def _ortak_inceleme(alt):
-    alt.add_argument("dosya", help="ses ya da video dosyası")
+    _aralik(alt)
+    alt.add_argument("dosya", help="ses veya video dosyası ya da tek bir YouTube bağlantısı")
     alt.add_argument("--is", dest="is_klasoru", help="iş klasörü (varsayılan ~/kulak-goz-is/<ad>-<kimlik>)")
     alt.add_argument("--istek", help="hazır istek adı ya da .txt dosyası (liste: `istekler`)")
     alt.add_argument("--soru", help="hazır istek yerine kendi görevin (tek paragraf)")
@@ -1430,7 +1688,6 @@ def _ortak_inceleme(alt):
     alt.add_argument("--ortusme", type=int, help="dilimler arası örtüşme, saniye (varsayılan 15)")
     alt.add_argument("--zaman-asimi", type=int, default=VARSAYILAN_ZAMAN_ASIMI, help="çağrı başına saniye")
     alt.add_argument("--yeniden", action="store_true", help="biten dilimleri de yeniden sor")
-    alt.add_argument("--kuru", action="store_true", help="yerel olarak hazırla, dışarı gönderme")
 
 
 def ayristirici():
@@ -1454,16 +1711,18 @@ def ayristirici():
     _ortak_inceleme(i)
     i.add_argument("--saat", action="store_true", help="köşeye kaynağın mutlak saatini ekle")
     i.add_argument("--yukseklik", type=int, help="kopya yüksekliği (varsayılan 360)")
-    s = alt.add_parser("sor", help="kısa bir dosyaya tek soru sor")
-    s.add_argument("dosya")
+    s = alt.add_parser("sor", help="kısa dosya veya YouTube bağlantısı hakkında soru sor")
+    _aralik(s)
+    s.add_argument("dosya", help="kısa dosya veya YouTube bağlantısı")
     s.add_argument("soru")
     s.add_argument("--model")
     s.add_argument("--dil", choices=("tr", "en"), default="tr")
-    s.add_argument("--json", action="store_true")
+    s.add_argument("--is", dest="is_klasoru", help="uzun YouTube analizi için rapor klasörü")
+    s.add_argument("--yeniden", action="store_true", help="uzun YouTube analizini yeniden yap")
     s.add_argument("--gonder", action="store_true", help="bu medyayı Neon üzerinden Google'a gönder")
     s.add_argument("--zaman-asimi", type=int, default=VARSAYILAN_ZAMAN_ASIMI)
     kr = alt.add_parser("kare", help="kaynak videodan tam çözünürlüklü kare çıkar")
-    kr.add_argument("video")
+    kr.add_argument("video", help="video dosyası veya YouTube bağlantısı")
     kr.add_argument("anlar", nargs="*", help="3:12, 192 ya da 1:02:03 biçiminde anlar")
     kr.add_argument("--bulgular", help="bulgular.json; içindeki her bulgunun anı çıkarılır")
     kr.add_argument("--is", dest="is_klasoru", help="karelerin yazılacağı klasör")
@@ -1493,13 +1752,14 @@ def main(argv=None):
             if args.gonder and getattr(args, "kuru", False):
                 raise Hata("--kuru ile --gonder birlikte kullanılamaz.")
             if not args.gonder and not getattr(args, "kuru", False):
-                raise Hata("Dosya gönderilmedi. Google ile analiz için --gonder, yerel hazırlık için hazirla kullanın.")
+                raise Hata("Medya gönderilmedi. Google ile analiz için --gonder, inceleme planı için --kuru kullanın.")
         if not 1 <= getattr(args, "zaman_asimi", 900) <= 7200:
             raise Hata("Zaman aşımı 1 ile 7200 saniye arasında olmalı.")
         if args.komut == "kontrol":
             return komut_kontrol(args)
         if args.komut == "istekler":
             return komut_istekler(args)
+        video = youtube_ac(args)
         if args.komut == "hazirla":
             ayar = {k: v for k, v in (("dilim", args.dilim), ("ortusme", args.ortusme),
                                       ("yukseklik", args.yukseklik)) if v is not None}
@@ -1513,14 +1773,23 @@ def main(argv=None):
             print(f"Plan: {Path(plan['klasor']) / 'plan.json'}")
             return 0
         if args.komut in ("dinle", "izle"):
-            return incele(args.komut, args)
+            return incele(args.komut, args, video)
         if args.komut == "sor":
+            if video:
+                return youtube_sor(args, video)
+            if args.kuru:
+                bilgi = kaynak_bilgisi(Path(args.dosya).expanduser().resolve())
+                if args.json:
+                    print(json.dumps({**bilgi, "istek_sayisi": 1, "durum": "plan", "okundu": False}))
+                else:
+                    print(f"{sure_metni(bilgi['sure'])} · 1 medya isteği. Model çağrılmadı.")
+                return 0
             return komut_sor(args)
         if args.komut == "kare":
-            return komut_kare(args)
+            return komut_kare(args, video)
         if args.komut == "sinav":
             return komut_sinav(args)
-    except (Hata, OSError, UnicodeError) as hata:
+    except (Hata, yt.BaglantiHatasi, OSError, UnicodeError) as hata:
         print(f"HATA: {hata}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

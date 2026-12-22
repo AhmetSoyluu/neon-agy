@@ -10,7 +10,7 @@ Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI k
 
 Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) ve [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) gerekir. Antigravity CLI 1.6.2 ile denendi. Neon bağımsız bir yardımcı uygulamadır. Google tarafından yayımlanmamıştır.
 
-1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin. İsterseniz `Get-FileHash .\neon-1.3.0-windows-x64.zip` sonucunu sürümdeki SHA-256 değeriyle karşılaştırın.
+1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin veya kaynak koddan derleyin. İsterseniz `Get-FileHash .\neon-1.4.0-windows-x64.zip` sonucunu paketin SHA-256 değeriyle karşılaştırın.
 2. Arşivi yerel bir klasöre çıkarın. Taşınabilir kullanım için iki EXE dosyasını aynı klasörde tutun ve **Neon Panel.exe** dosyasını açın.
 3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatın. İzleyici çalışıyorsa `neon simge kapat` yazın. Yeni sürüm klasöründe `.\install.ps1 -Update` çalıştırın.
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.
@@ -18,7 +18,7 @@ Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/
 
 ## Claude Code ile ses ve video inceleme
 
-Neon 1.3, [AvenoxBeyin’in Kulak ve Göz paketini](https://github.com/avenoxai/avenoxbeyin/tree/89509f59455edf99a79e6b6debb32558996ede91/extras/kulak-goz) içerir. Beyin kasası gerekmez. [Claude Code kişisel becerisi](https://code.claude.com/docs/en/skills) bu bilgisayardaki proje klasörlerinden Neon’u çağırır. Gemini’ye giden medya isteklerini Neon yönetir. Claude Code kendi aboneliğini kullanmaya devam eder.
+Neon 1.4, [AvenoxBeyin’in Kulak ve Göz paketini](https://github.com/avenoxai/avenoxbeyin/tree/89509f59455edf99a79e6b6debb32558996ede91/extras/kulak-goz) ve YouTube bağlantıları için destek içerir. Beyin kasası gerekmez. [Claude Code kişisel becerisi](https://code.claude.com/docs/en/skills) bu bilgisayardaki proje klasörlerinden Neon’u çağırır. Gemini’ye giden medya isteklerini Neon yönetir. Claude Code kendi aboneliğini kullanmaya devam eder.
 
 ### İlk kurulum
 
@@ -30,7 +30,27 @@ Medya işlemleri için Python 3.11+, FFmpeg ve FFprobe gerekir. FFmpeg yoksa `wi
 
 Kurulum yalnızca `~/.claude/skills/kulak-goz/SKILL.md` dosyasını ekler. `CLAUDE_CONFIG_DIR` tanımlıysa o konumu kullanır. Mevcut farklı bir beceri ve izin ayarları korunur. `neon kulak-goz claude durum` bağlantıyı denetler. `neon kulak-goz claude kaldir` yalnızca aynı içerikteki Neon becerisini kaldırır. Konum değiştirirken önce eski kurulumdan kaldırın.
 
-### Terminalden kullanım
+### YouTube bağlantısını inceleme
+
+İlk kurulumda `.\install.ps1 -YouTube -ClaudeCode` kullanın. Mevcut Neon kurulumunda komut satırını, paneli kapatmadan güncellemek için `.\install.ps1 -Update -CliOnly -YouTube -ClaudeCode` çalıştırabilirsiniz. Etkin bir Neon işleminin bitmesini bekleyin. `-YouTube`, [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) Windows dosyasını indirir, SHA-256 değerini doğrular ve `%LOCALAPPDATA%\NeonAgy\tools\yt-dlp` dizinine koyar. Alternatif olarak PATH üzerindeki kendi güncel `yt-dlp.exe` dosyanızı kullanabilirsiniz. Bazı bağlantılar için [Node.js](https://nodejs.org/) gerekir. `neon kulak-goz kontrol` çıktısındaki **YouTube** satırını denetleyin.
+
+Claude Code’da yeni bir konuşmaya bağlantıyı yapıştırıp “İlk 25 saniyede ne görülüyor ve ne konuşuluyor?” diye yazın. Gerekirse isteğin başına `/kulak-goz` ekleyin. Normal terminalden de aynı işlemleri yapabilirsiniz. Örneklerdeki URL yerine bağlantıyı tırnak içinde yazın.
+
+| Komut | İşlem |
+|---|---|
+| `neon sor "URL" "İlk sahnede ne oluyor?" --baslangic 0 --sure 25 --gonder --json` | İlk 25 saniyeyi dinler ve izler. |
+| `neon izle "URL" --kuru --json` | YouTube’dan süreyi alır ve bölüm sayısını hesaplar. Analiz başlatmaz. |
+| `neon izle "URL" --soru "Konuyu sahnelerle özetle" --gonder` | Videoyu bölüm bölüm inceleyip rapor yazar. |
+| `neon dinle "URL" --baslangic 1:23 --sure 30 --soru "Ne söylüyor?" --gonder` | Yalnız sesi 1:23 ile 1:53 arasında inceler. |
+| `neon kare "URL" 0:13 0:20 --json` | Seçilen zamanlardaki PNG dosyalarını kaydeder. Gemini çağrısı yapmaz. |
+
+Normal video, `youtu.be`, Shorts ve gömülü oynatıcı bağlantıları desteklenir. Bir oynatma listesi içindeki tek video bağlantısında yalnızca o video işlenir. Bağlantıdaki `t` veya `start` başlangıç zamanını belirler. `--baslangic` bu seçimi değiştirir. `--sure` verilmezse kalan sürenin tamamı işlenir. Uzun bir `sor` isteği de otomatik olarak dilimlenir. Kare zamanları her zaman orijinal videoya göredir.
+
+YouTube erişimi hesaplardan bağımsızdır. Neon tarayıcı çerezi kullanmaz. Giriş gerektiren, yaş kısıtlı, erişimi engellenmiş veya hâlâ canlı olan içeriklerde analiz başlamaz. Yalnızca işlemeye yetkiniz olan içerikleri kullanın. Paylaşım ve takip parametreleri silinir. Kaynak kimliği ve zamanlar yerel raporda bulunur. Model geçici bir medya kopyası ve isteği alır. YouTube isteklerinde `okundu=true` için hem ses hem görüntü kanallarında kesitin tamamını kapsayan dosya okumaları aranır. `dinle` komutunda görüntü kanalı yalnızca zaman göstergesidir. İçerik örneklendiği için kısa olaylar gözden kaçabilir.
+
+YouTube kesitleri işlem sonunda temizlenir. `izle`, `dinle` ve uzun `sor` analizleri için küçük raporlar ve tamamlanan yanıtlar `%USERPROFILE%\kulak-goz-is\youtube-<kimlik>` altında kalır. `bulgular.md` içindeki zamanlara tıklayarak ilgili anı YouTube’da açabilirsiniz. `--is` ile farklı bir klasör seçebilirsiniz. `--yeniden` aynı adres ve sürede sonradan değişen bir içerik için önbelleği geçersiz kılar. `kare` ile istediğiniz PNG dosyaları korunur.
+
+### Terminalden yerel dosya kullanımı
 
 | Komut | İşlev |
 |---|---|

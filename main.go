@@ -61,13 +61,15 @@ func dispatch(args []string) error {
 			return trayCommand(args[1:])
 		case "kulak-goz":
 			return mediaCommand(args[1:])
+		case "sor", "izle", "dinle", "kare":
+			return mediaCommand(args)
 		case "_kg":
 			return mediaWorker(args[1:])
 		case "yardim", "--help", "-h", "help":
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.3.0 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.4.0 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -180,6 +182,10 @@ const helpText = `
   neon kulak-goz              Ses ve video inceleme komutlarını göster
   neon kulak-goz kontrol      Medya araçlarını ve Gemini erişimini denetle
   neon kulak-goz claude kur   Claude Code için /kulak-goz komutunu ekle
+  neon sor URL "Soru?" --sure 25 --gonder   YouTube kesitini gör ve dinle
+  neon izle URL --kuru        YouTube incelemesini model çağırmadan planla
+  neon dinle URL --gonder     Ses için zaman damgalı rapor hazırla
+  neon kare URL 1:23          Belirtilen saniyedeki görüntüyü çıkar
 
   neon durum                  Gemini kotalarını ve bağlı hesapları gör
   neon durum --model claude   Diğer model grubunun kotalarını gör

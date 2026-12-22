@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 // The same executable works from any working directory. Python runs isolated
 // from the project, including its sitecustomize, Python modules and PATH ".".
 //
-//go:embed extras/kulak-goz/kulak_goz.py extras/kulak-goz/istekler/*.txt extras/kulak-goz/SKILL.md extras/kulak-goz/LICENSE
+//go:embed extras/kulak-goz/kulak_goz.py extras/kulak-goz/youtube_kaynak.py extras/kulak-goz/istekler/*.txt extras/kulak-goz/SKILL.md extras/kulak-goz/LICENSE
 var mediaFiles embed.FS
 
 const mediaDir = "extras/kulak-goz"
@@ -75,10 +76,11 @@ func mediaCommand(args []string) error {
 	cmd := exec.Command(python, append(prefix, args...)...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "NEON_KG_EXE="+self)
-	// An optional private FFmpeg installation takes precedence only here.
+	// Private media tools take precedence only here, without changing PATH.
 	if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
-		ff := filepath.Join(local, "NeonAgy", "tools", "ffmpeg", "bin")
-		cmd.Env = append(cmd.Env, "NEON_KG_FFMPEG="+ff)
+		tools := filepath.Join(local, "NeonAgy", "tools")
+		cmd.Env = append(cmd.Env, "NEON_KG_FFMPEG="+filepath.Join(tools, "ffmpeg", "bin"),
+			"NEON_KG_YTDLP="+filepath.Join(tools, "yt-dlp", "yt-dlp.exe"))
 	}
 	if err = cmd.Run(); err != nil {
 		var exit *exec.ExitError
@@ -87,6 +89,45 @@ func mediaCommand(args []string) error {
 		}
 	}
 	return err
+}
+
+// Recognize only the exact, unmodified 1.3.0 template already pointing here.
+func legacySkill(old []byte, exe string) bool {
+	name := filepath.ToSlash(exe)
+	if !bytes.Contains(old, []byte(name)) {
+		return false
+	}
+	template := bytes.ReplaceAll(old, []byte(name), []byte("@@NEON@@"))
+	return fmt.Sprintf("%x", sha256.Sum256(template)) == "c0424adc71ab4b4516e0d7b9a64e08e34fc2621f4eba3f54c5b96ad79d0ac63f"
+}
+
+func compatibleSkill(old, body []byte, exe string) bool {
+	_, block, start := strings.Cut(string(body), "<!-- neon-youtube -->")
+	block, _, end := strings.Cut(block, "<!-- /neon-youtube -->")
+	custom := strings.ReplaceAll(string(old), "\r\n", "\n")
+	return start && end && len(block) > 0 && strings.HasPrefix(custom, "---\nname: kulak-goz\n") &&
+		strings.Contains(custom, "'"+filepath.ToSlash(exe)+"' kulak-goz") &&
+		strings.Contains(custom, block) && !strings.Contains(custom, "Bağlantı verilirse yerel dosya iste.")
+}
+
+func updateLegacySkill(dir, target string, old, body []byte) error {
+	f, err := os.CreateTemp(dir, ".neon-skill-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(body)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if check, err := os.ReadFile(target); err != nil || !bytes.Equal(check, old) {
+		return errors.New("Claude becerisi işlem sırasında değişti, güncelleme durduruldu")
+	}
+	return os.Rename(f.Name(), target)
 }
 
 // Publish a single personal skill. Never replace a user's edits, settings,
@@ -117,7 +158,19 @@ func manageClaudeSkill(config, exe, action string) error {
 	}
 	exists := err == nil
 	if exists && !bytes.Equal(old, body) {
-		return errors.New("mevcut /kulak-goz dosyası farklı, değişiklik yapılmadı. " + target)
+		switch {
+		case action == "kur" && legacySkill(old, exe):
+			if err := updateLegacySkill(dir, target, old, body); err != nil {
+				return err
+			}
+		case (action == "durum" || action == "kur") && compatibleSkill(old, body, exe):
+			fmt.Println("Claude Code /kulak-goz kurulu. YouTube desteği ve özel talimatlar korunuyor.")
+			return nil
+		case action == "durum" && legacySkill(old, exe):
+			return errors.New("Claude Code becerisini güncellemek için neon kulak-goz claude kur çalıştırın")
+		default:
+			return errors.New("mevcut /kulak-goz dosyası farklı, değişiklik yapılmadı. " + target)
+		}
 	}
 	switch action {
 	case "kur":

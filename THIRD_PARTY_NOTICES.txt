@@ -1,3 +1,9 @@
+Optional YouTube reader (separate download)
+https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12
+The installer can download the official Windows executable on request.
+It is not included in the Neon executable or ZIP. See the upstream
+distribution for its license and accompanying third-party notices.
+
 AvenoxBeyin, Kulak ve Göz (v3.29.0)
 https://github.com/avenoxai/avenoxbeyin/tree/89509f59455edf99a79e6b6debb32558996ede91/extras/kulak-goz
 Neon adapts the Python media processor and includes the six prompt templates.

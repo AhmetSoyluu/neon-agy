@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -127,6 +128,32 @@ func TestMediaToolEvidence(t *testing.T) {
 	}
 }
 
+func TestCompletedReadWindowsOnly(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "girdi.mp4")
+	var reply mediaReply
+	for _, state := range []string{"ACTIVE", "DONE"} {
+		var e turnEvent
+		e.Event = "step_update"
+		e.Step.Tool, e.Step.Type, e.Step.State = "read_file", "tool", state
+		e.Step.Info = json.RawMessage(`{"Parameters":{"Path":"girdi.mp4","VideoOptions":{"ContentLayers":["frames","audio"],"StartTime":500,"EndTime":25000,"FPS":1}}}`)
+		if err := reply.observe(e, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := json.Marshal(reply)
+	var got struct {
+		Windows []struct {
+			StartTime, EndTime int
+			ContentLayers      []string
+		}
+	}
+	if err := json.Unmarshal(b, &got); err != nil || len(got.Windows) != 1 ||
+		got.Windows[0].StartTime != 500 || got.Windows[0].EndTime != 25000 ||
+		!slices.Equal(got.Windows[0].ContentLayers, []string{"frames", "audio"}) {
+		t.Fatalf("incomplete or duplicated media evidence: %s", b)
+	}
+}
+
 func TestMediaStaging(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "dilim-02.mp4")
@@ -198,5 +225,50 @@ func TestClaudeSkillScopeAndConflicts(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "settings.json")); !os.IsNotExist(err) {
 		t.Fatal("settings changed")
+	}
+}
+
+func TestMediaSubcommandFromIsolatedProject(t *testing.T) {
+	if _, err := exec.LookPath("python.exe"); err != nil {
+		t.Skip("Python not installed")
+	}
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"youtube_kaynak.py", "sitecustomize.py"} {
+		if err := os.WriteFile(name, []byte("raise RuntimeError('untrusted project module')"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("NEON_AGY_RUN", "test-no-real-profile")
+	if err := dispatch([]string{"sor", "--help"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeYouTubeCustomizedSkill(t *testing.T) {
+	base := t.TempDir()
+	self := filepath.Join(base, "a b", "neon.exe")
+	target := filepath.Join(base, "skills", "kulak-goz", "SKILL.md")
+	if err := manageClaudeSkill(base, self, "kur"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := string(body) + "\n## Personal instructions\n"
+	if err := os.WriteFile(target, []byte(custom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"durum", "kur"} {
+		if err := manageClaudeSkill(base, self, action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if manageClaudeSkill(base, self, "kaldir") == nil ||
+		manageClaudeSkill(base, filepath.Join(base, "other.exe"), "durum") == nil {
+		t.Fatal("custom skill deleted or wrong executable accepted")
+	}
+	if text, err := os.ReadFile(target); err != nil || string(text) != custom {
+		t.Fatal("custom instructions changed")
 	}
 }
