@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__KEY__'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Neon Hesap Merkezi</title>
+<style>__STYLE__</style>
+</head>
+<body>
+<header>
+ <div class="wrap nav">
+  <div class="identity"><img alt="" src="data:image/png;base64,__LOGO__"><b>Neon</b><span>Hesap Merkezi</span></div>
+  <div class="tools">
+   <span id="last" aria-live="polite">Hesaplara bağlanılıyor</span>
+   <button id="refresh" class="square" title="Kotaları yenile (Ctrl+R)" aria-label="Kotaları yenile" data-icon="refresh" data-cmd="refresh"></button>
+   <i class="divider"></i>
+   <button class="square" title="Son etkinlikler" aria-label="Son etkinlikler" data-icon="history" data-cmd="history"></button>
+   <button class="square" title="Panel ayarları" aria-label="Panel ayarları" data-icon="settings" data-cmd="settings"></button>
+  </div>
+ </div>
+</header>
+<main class="wrap">
+ <div class="heading">
+  <h1>Kota özeti <button aria-label="Kota nasıl hesaplanır?" class="info" data-icon="info" data-cmd="info"></button></h1>
+  <div class="seg" role="group" aria-label="Model grubu">
+    <button aria-pressed="true" data-cmd="gemini"><svg viewBox="0 0 24 24"><defs><linearGradient id="spark" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#6ddfff"/><stop offset=".53" stop-color="#7797ff"/><stop offset="1" stop-color="#eb8bdc"/></linearGradient></defs><path fill="url(#spark)" d="M12 0C13 7 17 11 24 12C17 13 13 17 12 24C11 17 7 13 0 12C7 11 11 7 12 0Z"/></svg>Gemini</button>
+    <button aria-pressed="false" data-cmd="other"><span class="other" data-icon="layers"></span>Claude ve GPT</button>
+  </div>
+ </div>
+ <div class="summary">
+   <section id="gauges" class="surface" aria-label="Ortalama kalan kota"></section>
+   <section class="surface switch" aria-label="Hesap geçişi">
+    <svg viewBox="0 0 380 180" class="contours" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="line" x1="0" x2="1"><stop stop-color="#6554ed" stop-opacity=".03"/><stop offset=".64" stop-color="#4e92fa" stop-opacity=".42"/><stop offset="1" stop-color="#55e7d0" stop-opacity=".65"/></linearGradient></defs><g id="waves" fill="none" stroke-width=".9" stroke="url(#line)"></g></svg>
+    <div class="switchTitle"><h3>Otomatik geçiş</h3><button role="switch" aria-label="Otomatik geçiş" aria-checked="true" class="toggle" id="auto" data-cmd="auto"></button></div>
+    <p id="switchText">Hesaplar kontrol ediliyor…</p>
+    <div id="flow"></div>
+   </section>
+ </div>
+ <div class="heading accountsHead">
+   <h2>Hesaplarım <span id="count">– / 3</span></h2>
+   <div class="tools">
+    <button class="eye" id="eye" data-cmd="eye"></button>
+    <button class="outlined addTop" id="add" data-cmd="add"><i data-icon="plus"></i>Hesap ekle</button>
+   </div>
+ </div>
+ <div id="accounts"></div>
+ <section id="terminal" class="surface"></section>
+ <div id="below"><span id="status"></span><span>Neon 1.1</span></div>
+</main>
+<div id="menu" role="menu" hidden></div>
+<dialog id="dialog" aria-labelledby="dTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+<script nonce="__KEY__">__JS__</script>
+</body>
+</html>

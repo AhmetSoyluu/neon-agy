@@ -1,0 +1,198 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (a *App) interactive(c *Console, n int, o Options) Outcome {
+	dir, err := os.MkdirTemp(a.root, "turn-")
+	if err != nil {
+		return Outcome{Err: err}
+	}
+	defer func() {
+		for _, name := range []string{"_status.json", "_stop.json"} {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+		_ = os.Remove(dir)
+	}()
+	cleanup, hooked := a.installHook(n)
+	defer cleanup()
+	if !hooked {
+		fmt.Fprintln(os.Stderr, "  Özel hooks.json korunuyor. Geçiş için CLI hata durumu ve kota birlikte kontrol edilecek.")
+	}
+	env := append(a.env(n), "NEON_AGY_RUN="+dir, "NEON_AGY_EXE="+a.self, "NEON_AGY_SLOT="+strconv.Itoa(n))
+	settings := liveSettings()
+	if o.sameTrustedFolder {
+		settings = liveSettings(a.cwd)
+	}
+	p, err := spawnTerminal(a.cli, o.cliArgs(settings), env, a.cwd, os.Stdout)
+	if err != nil {
+		return Outcome{Err: err}
+	}
+	defer p.close()
+	c.attach(p.input)
+	defer c.attach(nil)
+	return a.watch(c, p, n, o, dir)
+}
+
+func eventOptions(o Options, e Event) Outcome {
+	model := o.Model
+	if e.Model.ID != "" {
+		model = e.Model.ID
+	}
+	res := Outcome{ID: e.ID, Model: model, Sandbox: e.Sandbox.Enabled}
+	switch e.Mode {
+	case "auto", "plan", "accept-edits":
+		res.Mode = e.Mode
+	}
+	return res
+}
+
+// Return true only for terminal quota errors. Never interrupt a tool,
+// queued prompt, user cancellation, background job or manual approval.
+func shouldSwitch(e Event, s Stop, hasStop bool, confirmed bool) bool {
+	if e.busy() {
+		return false
+	}
+	if hasStop {
+		if s.ID == "" || !s.Idle || !s.Error || (e.ID != "" && e.ID != s.ID) {
+			return false
+		}
+		return s.Quota || (confirmed && s.Ambiguous)
+	}
+	return e.State == "error" && conversationID.MatchString(e.ID) && confirmed
+}
+
+func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outcome {
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	var e Event
+	var attempt, switched time.Time
+	var seenID, checkID string
+	var check chan bool
+	var confirmed, checked, warned bool
+	var nextExit time.Time
+	var exitKeys int
+	var pending Outcome
+	for {
+		select {
+		case wait := <-p.wait:
+			if !switched.IsZero() {
+				pending.Err = wait
+				return pending
+			}
+			if last, ok := readEvent[Event](dir, "_status"); ok && last.ID != "" {
+				e = last
+			}
+			r := eventOptions(o, e)
+			if last, ok := readEvent[Stop](dir, "_stop"); ok && r.ID == "" {
+				r.ID = last.ID
+			}
+			r.Err = wait
+			r.Finished = wait == nil
+			return r
+		case hit := <-check:
+			confirmed, checked, check = hit, true, nil
+		case <-ticker.C:
+			p.resize()
+			if !switched.IsZero() {
+				// A transient banner can consume the normal exit shortcut.
+				if exitKeys < 2 && time.Now().After(nextExit) {
+					exitKeys++
+					_, _ = p.input.Write([]byte{3})
+					time.Sleep(200 * time.Millisecond)
+					_, _ = p.input.Write([]byte{3})
+				}
+				if !warned && time.Since(switched) > 6*time.Second {
+					c.attach(p.input)
+					fmt.Fprintln(os.Stderr, "\n  Neon • Geçiş için mevcut CLI oturumunu Ctrl+D ile kapatın.")
+					warned = true
+				}
+				continue
+			}
+			if current, ok := readEvent[Event](dir, "_status"); ok {
+				e = current
+			}
+			s, hasStop := readEvent[Stop](dir, "_stop")
+			if e.ID != "" && e.ID != seenID && a.saved(e.ID) {
+				seenID = e.ID
+				if !o.Pending || o.ID != e.ID {
+					_ = a.bookmark(Bookmark{ID: e.ID, Model: eventOptions(o, e).Model})
+				}
+			}
+			id := e.ID
+			if hasStop {
+				id = s.ID
+			}
+			// Wait for agy to flush its final state before requesting exit.
+			if id == "" || e.busy() || !c.quiet() || (hasStop && (!s.Idle || !s.Error || (!s.Quota && !s.Ambiguous))) || (!hasStop && e.State != "error") {
+				attempt = time.Time{}
+				confirmed, checked, check = false, false, nil
+				continue
+			}
+			if checkID != id || attempt.IsZero() {
+				attempt = time.Now()
+				checkID = id
+				checked, confirmed, check = false, false, nil
+				continue
+			}
+			if time.Since(attempt) < 900*time.Millisecond {
+				continue
+			}
+			if !s.Quota && !checked && check == nil {
+				check = make(chan bool, 1)
+				go func(ch chan bool, model string) {
+					q, err := a.quota(n, model)
+					hit, _ := q.exhausted()
+					ch <- err == nil && hit
+				}(check, eventOptions(o, e).Model)
+				continue
+			}
+			if !shouldSwitch(e, s, hasStop, confirmed) || !a.saved(id) {
+				continue
+			}
+			pending = eventOptions(o, e)
+			pending.ID = id
+			if e.Model.ID == "" && s.Model != "" && !strings.ContainsAny(s.Model, "\r\n") {
+				pending.Model = s.Model
+			}
+			pending.Input = true
+			pending.Quota = true
+			if err := a.bookmark(Bookmark{ID: id, Model: pending.Model, Pending: true}); err != nil {
+				fmt.Fprintln(os.Stderr, "\n  Neon • Devam bilgisi kaydedilemedi.", err)
+				continue
+			}
+			switched = time.Now()
+			nextExit = switched.Add(1800 * time.Millisecond)
+			exitKeys = 1
+			c.attach(nil)
+			if err := p.requestExit(); err != nil {
+				fmt.Fprintln(os.Stderr, "\n  Neon • Geçiş için mevcut CLI oturumunu kapatın.")
+			}
+		}
+	}
+}
+
+func (p *childTerm) requestExit() error {
+	// Clear any modal and the editing line before issuing agy's exit
+	// command. The host shell is never connected to this input pipe.
+	if _, err := p.input.Write([]byte{27}); err != nil {
+		return err
+	}
+	time.Sleep(180 * time.Millisecond)
+	if _, err := p.input.Write([]byte{21}); err != nil {
+		return err
+	}
+	time.Sleep(120 * time.Millisecond)
+	if _, err := p.input.Write([]byte("/exit")); err != nil {
+		return err
+	}
+	time.Sleep(250 * time.Millisecond)
+	_, err := p.input.Write([]byte{'\r'})
+	return err
+}

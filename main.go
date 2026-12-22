@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+var desktopStart func()
+
+func main() {
+	if desktopStart != nil {
+		desktopStart()
+		return
+	}
+	args := os.Args[1:]
+	fromPanel := len(args) > 0 && args[0] == "_project"
+	if fromPanel {
+		args = args[1:]
+	}
+	if len(args) == 1 && (args[0] == "_stop" || args[0] == "_status") {
+		helper(args[0])
+		return
+	}
+	err := dispatch(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "\n  Neon •", err)
+		if fromPanel {
+			fmt.Println("  Kapatmak için Enter tuşuna basın.")
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		}
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func slotArg(args []string) (int, error) {
+	if len(args) != 2 {
+		return 0, errors.New("bir hesap numarası girin (1, 2 veya 3)")
+	}
+	n, err := strconv.Atoi(args[1])
+	if err != nil || n < 1 || n > slots {
+		return 0, errors.New("geçersiz hesap numarası")
+	}
+	return n, nil
+}
+
+func dispatch(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "panel":
+			return openDesktop()
+		case "yardim", "--help", "-h", "help":
+			fmt.Print(helpText)
+			return nil
+		case "--version":
+			fmt.Println("Neon 1.1 • Windows / Antigravity CLI")
+			return nil
+		}
+	}
+	if os.Getenv("NEON_AGY_RUN") != "" {
+		return errors.New("bir Neon oturumunun içinde ikinci bir oturum başlatılamaz")
+	}
+	a, err := openApp()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 || args[0] != "durum" {
+		unlock, err := a.lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if err = a.load(); err != nil {
+		return err
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "durum":
+			if len(args) == 1 {
+				return a.status("")
+			}
+			if len(args) == 3 && args[1] == "--model" {
+				return a.status(args[2])
+			}
+			return errors.New("neon durum [--model MODEL] biçimini kullanın")
+		case "sec":
+			n, err := slotArg(args)
+			if err != nil {
+				return err
+			}
+			email, err := a.verify(n)
+			if err != nil {
+				return err
+			}
+			a.cfg.Active = n
+			if err = a.save(); err != nil {
+				return err
+			}
+			a.record("selected", n, 0)
+			fmt.Printf("  Hesap %d seçildi • %s\n", n, mask(email))
+			return nil
+		case "giris":
+			n, err := slotArg(args)
+			if err != nil {
+				return err
+			}
+			if err := a.bind(n, false); err != nil {
+				return err
+			}
+			if n > 1 {
+				fmt.Printf("  İlk açılış ayarlarını yapmak için neon sec %d komutundan sonra neon çalıştırın.\n", n)
+			}
+			return nil
+		case "yenile":
+			n, err := slotArg(args)
+			if err != nil {
+				return err
+			}
+			return a.bind(n, true)
+		case "kur":
+			count := 2
+			if len(args) > 1 {
+				count, err = slotArg(args)
+				if err != nil {
+					return err
+				}
+			}
+			return a.setup(count)
+		}
+	}
+	o, err := options(args)
+	if err != nil {
+		return err
+	}
+	if a.cfg.IDs == [slots]string{} {
+		return errors.New("önce neon kur komutuyla Google hesaplarınızı bağlayın")
+	}
+	if o.Print {
+		return a.execute(o, a.headless, a.inspect)
+	}
+	c, err := startConsole()
+	if err != nil {
+		return err
+	}
+	defer c.restore()
+	return a.execute(o, func(n int, o Options) Outcome { return a.interactive(c, n, o) }, a.inspect)
+}
+
+const helpText = `
+  NEON    /    Antigravity CLI
+
+  neon                        Etkileşimli Antigravity CLI oturumu
+  neon panel                  Neon Hesap Merkezi'ni aç
+  neon -i "İstek"             İlk mesajı gönder ve oturumu açık tut
+  neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
+  neon devam                  Bu klasördeki son Neon konuşmasını aç
+  neon --conversation UUID    Belirli bir CLI konuşmasını sürdür
+
+  neon durum                  Gemini kotalarını ve bağlı hesapları gör
+  neon durum --model claude   Diğer model grubunun kotalarını gör
+  neon kur                    İlk iki hesabı bağla
+  neon giris 3                Üçüncü hesabı ekle
+  neon yenile 2               İkinci hesabın Google girişini yenile
+  neon sec 1                  Başlangıç hesabını seç
+
+  Seçenekler    --model   --effort   --mode   --sandbox   --agent   --add-dir
+  Kısayollar    -c devam eder, Ctrl+D boş komut satırında çıkar.
+
+  Neon oturumlarında ek AI kredi kullanımı kapalı başlar.
+  Normal agy komutu bağımsız çalışır.
+
+`

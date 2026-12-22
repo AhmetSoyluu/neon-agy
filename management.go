@@ -1,0 +1,347 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const panelName = "Neon Panel.exe"
+
+func hideConsole(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
+
+func openDesktop() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(filepath.Dir(self), panelName)
+	if _, err = os.Stat(path); err != nil {
+		return errors.New("Neon Panel.exe bulunamadı. Programın iki dosyasını aynı klasöre koyun")
+	}
+	cmd := exec.Command(path)
+	cmd.Dir = filepath.Dir(self)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// The dashboard and the CLI share only compact, local, non-secret metadata.
+type Activity struct {
+	When           int64
+	Kind           string
+	Slot, Previous int
+}
+
+func (a *App) activities() []Activity {
+	var entries []Activity
+	b, _ := os.ReadFile(filepath.Join(a.root, "activity.json"))
+	if json.Unmarshal(b, &entries) != nil {
+		return []Activity{}
+	}
+	return entries
+}
+func (a *App) record(kind string, slot, previous int) {
+	entries := a.activities()
+	entries = append([]Activity{{time.Now().UnixMilli(), kind, slot, previous}}, entries[:min(39, len(entries))]...)
+	data, _ := json.Marshal(entries)
+	_ = atomicWrite(filepath.Join(a.root, "activity.json"), data)
+}
+
+type Preferences struct {
+	Refresh int
+	Reveal  bool
+	Recent  []string
+}
+
+func (a *App) preferences() Preferences {
+	prefs := Preferences{Refresh: 60, Recent: []string{}}
+	data, err := os.ReadFile(filepath.Join(a.root, "panel.json"))
+	if err == nil {
+		if json.Unmarshal(data, &prefs) != nil || !validRefresh(prefs.Refresh) {
+			return Preferences{Refresh: 60, Recent: []string{}}
+		}
+	}
+	if len(prefs.Recent) > 5 {
+		prefs.Recent = prefs.Recent[:5]
+	}
+	return prefs
+}
+func validRefresh(sec int) bool { return slices.Contains([]int{0, 30, 60, 120, 300}, sec) }
+func (a *App) savePrefs(p Preferences) error {
+	if !validRefresh(p.Refresh) {
+		return errors.New("geçersiz yenileme süresi")
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(a.root, "panel.json"), b)
+}
+func (a *App) chooseProject(path string) error {
+	// Reject UNC and device paths (including slash-separated forms) before
+	// Stat can try to access a remote share.
+	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || path[1] != ':' {
+		return errors.New("yerel bir proje klasörü seçin")
+	}
+	f, err := os.Stat(path)
+	if err != nil || !f.IsDir() {
+		return errors.New("bu klasöre ulaşılamadı. Başka bir klasör seçin")
+	}
+	path = filepath.Clean(path)
+	p := a.preferences()
+	rest := slices.DeleteFunc(p.Recent, func(s string) bool { return strings.EqualFold(path, s) })
+	p.Recent = append([]string{path}, rest[:min(4, len(rest))]...)
+	return a.savePrefs(p)
+}
+func (a *App) inUse() bool {
+	path, err := windows.UTF16PtrFromString(filepath.Join(a.root, "active.lock"))
+	if err != nil {
+		return true
+	}
+	h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return !errors.Is(err, windows.ERROR_FILE_NOT_FOUND)
+	}
+	windows.CloseHandle(h)
+	return false
+}
+
+type PanelState struct {
+	Active                         int
+	Auto, Busy, CanResume, Pending bool
+	Bound                          [slots]bool
+	Names                          [slots]string
+	Prefs                          Preferences
+	Events                         []Activity
+}
+
+func (a *App) state() PanelState {
+	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
+	for i, id := range a.cfg.IDs {
+		s.Bound[i] = id != ""
+	}
+	if len(s.Prefs.Recent) > 0 {
+		temp := *a
+		temp.cwd = s.Prefs.Recent[0]
+		opts := Options{Continue: true}
+		if temp.restore(&opts) == nil {
+			s.CanResume = true
+			s.Pending = opts.Pending
+		}
+	}
+	return s
+}
+
+type PanelAccount struct {
+	Slot             int
+	Address, Problem string
+	Ready            bool
+	Gemini, Other    Quota
+}
+type Snapshot struct {
+	State PanelState
+	Cards [slots]PanelAccount
+	Time  int64
+}
+
+func (a *App) liveAccount(n int) PanelAccount {
+	item := PanelAccount{Slot: n}
+	if a.cfg.IDs[n-1] == "" {
+		return item
+	}
+	email, err := a.verify(n)
+	if err != nil {
+		switch {
+		case errors.Is(err, errSignedOut):
+			item.Problem = "Google girişi gerekli"
+		case strings.Contains(err.Error(), "değişmiş"):
+			item.Problem = "Oturum başka bir hesaba ait"
+		default:
+			item.Problem = "Oturum doğrulanamadı"
+		}
+		return item
+	}
+	item.Address = email
+	item.Ready = true
+	b, err := a.query(n, "usage", "--json")
+	if err != nil {
+		item.Problem = "Kota okunamadı"
+		return item
+	}
+	var otherErr error
+	item.Gemini, err = parseUsage(b, "gemini")
+	item.Other, otherErr = parseUsage(b, "claude")
+	if err != nil && otherErr != nil {
+		item.Problem = "Kota bilgisi bulunamadı"
+	}
+	return item
+}
+func (a *App) snapshot() (Snapshot, error) {
+	var snap Snapshot
+	var wg sync.WaitGroup
+	for n := 1; n <= slots; n++ {
+		wg.Go(func() { snap.Cards[n-1] = a.liveAccount(n) })
+	}
+	wg.Wait()
+	ids := a.cfg.IDs
+	if err := a.load(); err != nil {
+		return snap, err
+	}
+	if ids != a.cfg.IDs {
+		return Snapshot{}, errors.New("hesap listesi değişti, yeniden güncelleyin")
+	}
+	snap.Time = time.Now().UnixMilli()
+	snap.State = a.state()
+	return snap, nil
+}
+
+type Request struct {
+	Action, Text  string
+	Slot, Seconds int
+	Value         bool
+}
+
+// All mutations of profiles.json take the same exclusive lock as a real
+// terminal run. A detached account stays signed in to its own official CLI.
+func (a *App) change(req Request) error {
+	unlock, err := a.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err = a.load(); err != nil {
+		return err
+	}
+	n := req.Slot
+	if req.Action == "auto" {
+		n = 0
+	} else {
+		if n < 1 || n > slots || a.cfg.IDs[n-1] == "" {
+			return errors.New("hesap bağlı değil")
+		}
+	}
+	kind := ""
+	switch req.Action {
+	case "auto":
+		a.cfg.Manual = !req.Value
+		if req.Value {
+			kind = "autoOn"
+		} else {
+			kind = "autoOff"
+		}
+	case "rename":
+		label := strings.TrimSpace(req.Text)
+		if len([]rune(label)) > 30 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
+			return errors.New("en fazla 30 karakterlik bir ad yazın")
+		}
+		a.cfg.Names[n-1] = label
+		kind = "renamed"
+	case "select":
+		if _, err = a.verify(n); err != nil {
+			return err
+		}
+		a.cfg.Active = n
+		kind = "selected"
+	case "remove":
+		a.cfg.IDs[n-1] = ""
+		a.cfg.Names[n-1] = ""
+		if a.cfg.Active == n {
+			a.cfg.Active = 1
+			for k := 1; k < slots; k++ {
+				j := (n - 1 + k) % slots
+				if a.cfg.IDs[j] != "" {
+					a.cfg.Active = j + 1
+					break
+				}
+			}
+		}
+		kind = "removed"
+	default:
+		return errors.New("tanımsız işlem")
+	}
+	if err = a.save(); err != nil {
+		return err
+	}
+	a.record(kind, n, 0)
+	return nil
+}
+
+// Both executable names and permitted arguments are fixed here. The selected
+// project directory is only ever passed as the child's working directory.
+func (a *App) child(dir string, wait bool, args ...string) error {
+	exe := filepath.Join(filepath.Dir(a.self), "neon.exe")
+	if info, e := os.Stat(exe); e != nil || info.IsDir() {
+		return errors.New("neon.exe bulunamadı")
+	}
+	application, err := windows.UTF16PtrFromString(exe)
+	if err != nil {
+		return err
+	}
+	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{exe}, args...)))
+	if err != nil {
+		return err
+	}
+	cwd, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	if err = windows.CreateProcess(application, line, nil, nil, false, windows.CREATE_NEW_CONSOLE, nil, cwd, &si, &pi); err != nil {
+		return fmt.Errorf("terminal açılamadı (%w)", err)
+	}
+	windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Process)
+	if !wait {
+		return nil
+	}
+	if _, err = windows.WaitForSingleObject(pi.Process, windows.INFINITE); err != nil {
+		return err
+	}
+	var code uint32
+	if err = windows.GetExitCodeProcess(pi.Process, &code); err != nil {
+		return err
+	}
+	if code != 0 {
+		return errors.New("Google girişi tamamlanmadı. Farklı bir hesap seçip yeniden deneyin")
+	}
+	return nil
+}
+func (a *App) launchProject(resume bool) error {
+	if a.inUse() {
+		return errors.New("bir Neon terminali zaten açık")
+	}
+	if a.cfg.IDs == [slots]string{} {
+		return errors.New("önce bir Google hesabı bağlayın")
+	}
+	p := a.preferences()
+	if len(p.Recent) == 0 {
+		return errors.New("bir proje klasörü seçin")
+	}
+	path := p.Recent[0]
+	if err := a.chooseProject(path); err != nil {
+		return err
+	}
+	if resume {
+		if !a.state().CanResume {
+			return errors.New("bu klasörde kayıtlı bir Neon oturumu bulunamadı")
+		}
+		return a.child(path, false, "_project", "devam")
+	}
+	return a.child(path, false, "_project")
+}

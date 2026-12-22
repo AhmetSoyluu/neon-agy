@@ -1,0 +1,217 @@
+//go:build desktop
+
+package main
+
+import (
+	"crypto/rand"
+	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"unsafe"
+
+	webview "github.com/jchv/go-webview2"
+	"golang.org/x/sys/windows"
+)
+
+const desktopTitle = "Neon Hesap Merkezi"
+
+//go:embed panel/index.html
+var markup string
+
+//go:embed panel/style.css
+var styles string
+
+//go:embed panel/app.js
+var script string
+
+//go:embed panel/mark.png
+var logo []byte
+
+func init() {
+	runtime.LockOSThread()
+	desktopStart = func() {
+		if err := runDesktop(); err != nil {
+			message, _ := windows.UTF16PtrFromString(err.Error())
+			title, _ := windows.UTF16PtrFromString(desktopTitle)
+			windows.MessageBox(0, message, title, windows.MB_ICONERROR)
+		}
+	}
+}
+
+type Dashboard struct {
+	base    App
+	hwnd    uintptr
+	edit    sync.Mutex
+	refresh sync.Mutex
+}
+
+func (d *Dashboard) handle(r Request) (any, error) {
+	a := d.base
+	if err := a.load(); err != nil {
+		return nil, err
+	}
+	if r.Action == "state" {
+		return a.state(), nil
+	}
+	if r.Action == "refresh" {
+		if !d.refresh.TryLock() {
+			return nil, errors.New("kotalar şu anda güncelleniyor")
+		}
+		defer d.refresh.Unlock()
+		return a.snapshot()
+	}
+	if !d.edit.TryLock() {
+		return nil, errors.New("önceki işlemin tamamlanmasını bekleyin")
+	}
+	defer d.edit.Unlock()
+	var err error
+	switch r.Action {
+	case "prefs":
+		prefs := a.preferences()
+		prefs.Refresh = r.Seconds
+		prefs.Reveal = r.Value
+		err = a.savePrefs(prefs)
+	case "pick":
+		path, e := pickFolder(d.hwnd)
+		if e != nil {
+			return nil, e
+		}
+		if path != "" {
+			err = a.chooseProject(path)
+		}
+	case "recent", "forget":
+		prefs := a.preferences()
+		if r.Slot < 0 || r.Slot >= len(prefs.Recent) {
+			return nil, errors.New("klasör listesi değişti")
+		}
+		if r.Action == "recent" {
+			err = a.chooseProject(prefs.Recent[r.Slot])
+		} else {
+			prefs.Recent = append(prefs.Recent[:r.Slot], prefs.Recent[r.Slot+1:]...)
+			err = a.savePrefs(prefs)
+		}
+	case "launch":
+		err = a.launchProject(r.Value)
+	case "select", "rename", "auto", "remove":
+		err = a.change(r)
+	case "connect", "renew":
+		if r.Slot < 1 || r.Slot > slots {
+			return nil, errors.New("geçersiz hesap")
+		}
+		if a.inUse() {
+			return nil, errors.New("önce açık Neon terminalinden çıkın")
+		}
+		if r.Action == "connect" && a.cfg.IDs[r.Slot-1] != "" {
+			return nil, errors.New("bu yuva dolu")
+		}
+		action := "giris"
+		if r.Action == "renew" {
+			action = "yenile"
+		}
+		err = a.child(a.root, true, action, strconv.Itoa(r.Slot))
+	default:
+		return nil, errors.New("tanımsız panel işlemi")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = a.load(); err != nil {
+		return nil, err
+	}
+	return a.state(), nil
+}
+
+func windowMetrics() (uint, uint, uint) {
+	dll := windows.NewLazySystemDLL("user32.dll")
+	width, _, _ := dll.NewProc("GetSystemMetrics").Call(0)
+	height, _, _ := dll.NewProc("GetSystemMetrics").Call(1)
+	dpi, _, _ := dll.NewProc("GetDpiForSystem").Call()
+	if dpi < 96 {
+		dpi = 96
+	}
+	return uint(min(width*94/100, 1160*dpi/96)), uint(min(height*90/100, 828*dpi/96)), uint(dpi)
+}
+
+func panelHTML(key string) string {
+	js := strings.ReplaceAll(script, "__CAPABILITY__", key)
+	return strings.NewReplacer("__STYLE__", styles, "__JS__", js, "__KEY__", key, "__LOGO__", base64.StdEncoding.EncodeToString(logo)).Replace(markup)
+}
+func runDesktop() error {
+	a, err := openApp()
+	if err != nil {
+		return err
+	}
+	mutexName, _ := windows.UTF16PtrFromString("Local\\Neon.Agy.Desktop.1")
+	mutex, e := windows.CreateMutex(nil, false, mutexName)
+	if mutex != 0 {
+		defer windows.CloseHandle(mutex)
+	}
+	if errors.Is(e, windows.ERROR_ALREADY_EXISTS) {
+		title, _ := windows.UTF16PtrFromString(desktopTitle)
+		dll := windows.NewLazySystemDLL("user32.dll")
+		hwnd, _, _ := dll.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(title)))
+		if hwnd != 0 {
+			dll.NewProc("ShowWindow").Call(hwnd, 9)
+			dll.NewProc("SetForegroundWindow").Call(hwnd)
+			return nil
+		}
+		return errors.New("Neon paneli zaten açılıyor")
+	}
+	if e != nil {
+		return e
+	}
+	// WebView2 is a local renderer. There is no HTTP server, external site,
+	// remote debugging port, third-party script or URL-based control API.
+	_ = os.Unsetenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+	w, h, dpi := windowMetrics()
+	v := webview.NewWithOptions(webview.WebViewOptions{
+		DataPath: filepath.Join(a.root, "view"), AutoFocus: true,
+		WindowOptions: webview.WindowOptions{Title: desktopTitle, Width: w, Height: h, IconId: 1, Center: true},
+	})
+	if v == nil {
+		return errors.New("Windows WebView2 başlatılamadı")
+	}
+	defer v.Destroy()
+	v.SetSize(int(min(w, 760*dpi/96)), int(min(h, 615*dpi/96)), webview.HintMin)
+	d := Dashboard{base: *a, hwnd: uintptr(v.Window())}
+	on := uint32(1)
+	dwm := windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
+	dwm.Call(d.hwnd, 20, uintptr(unsafe.Pointer(&on)), 4)
+	caption := uint32(0x0017100c)
+	dwm.Call(d.hwnd, 35, uintptr(unsafe.Pointer(&caption)), 4)
+	token := make([]byte, 24)
+	if _, err := rand.Read(token); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(token)
+	err = v.Bind("neonPost", func(capability string, id int, r Request) bool {
+		if key != capability || id < 1 {
+			return false
+		}
+		go func() {
+			value, err := d.handle(r)
+			reply := map[string]any{"id": id, "data": value}
+			if err != nil {
+				reply["error"] = err.Error()
+			}
+			data, _ := json.Marshal(reply)
+			v.Dispatch(func() { v.Eval("window.neonAnswer && window.neonAnswer(" + string(data) + ")") })
+		}()
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("panel bağlantısı kurulamadı (%w)", err)
+	}
+	v.SetHtml(panelHTML(key))
+	v.Run()
+	return nil
+}

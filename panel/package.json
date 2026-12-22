@@ -1,0 +1,12 @@
+{
+  "name": "neon-agy-panel-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test app.test.cjs",
+    "format": "prettier --write --single-quote --print-width 105 app.js app.test.cjs style.css"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "prettier": "3.6.2"
+  }
+}
