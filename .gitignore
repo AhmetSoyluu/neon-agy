@@ -47,3 +47,8 @@ active.lock
 .DS_Store
 Thumbs.db
 desktop.ini
+__pycache__/
+*.py[cod]
+kulak-goz-is/
+kareler/
+.claude/

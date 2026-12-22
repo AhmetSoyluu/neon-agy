@@ -171,13 +171,18 @@ func average(list []Account, short bool) *Bucket {
 	return &Bucket{Fraction: &total}
 }
 
-func (a *App) status(model string) error {
+func (a *App) accountsForModel(model string) [slots]Account {
 	var wg sync.WaitGroup
 	var list [slots]Account
 	for n := 1; n <= slots; n++ {
 		wg.Go(func() { list[n-1] = a.inspect(n, model) })
 	}
 	wg.Wait()
+	return list
+}
+
+func (a *App) status(model string) error {
+	list := a.accountsForModel(model)
 	fmt.Printf("\n  NEON    /    Antigravity CLI    •    %s\n\n", map[string]string{"gemini": "Gemini", "3p": "Claude ve GPT"}[group(model)])
 	fmt.Println("     Hesap                       5 saat   Haftalık   Durum")
 	fmt.Println("  ────────────────────────────────────────────────────────────────────")
@@ -231,11 +236,11 @@ func quotaError(message string, confirmed bool) bool {
 }
 
 type Pool struct {
-	start    int
-	used     [slots]bool
-	known    [slots]bool
-	reset    [slots]time.Time
-	earliest time.Time
+	start, only int
+	used        [slots]bool
+	known       [slots]bool
+	reset       [slots]time.Time
+	earliest    time.Time
 }
 
 // A terminal can stay open longer than a quota window. Recheck older
@@ -255,6 +260,9 @@ func (p *Pool) next(read func(int) Account) (int, error) {
 	p.earliest = time.Time{}
 	for i := 0; i < slots; i++ {
 		n := 1 + (p.start-1+i)%slots
+		if p.only != 0 && n != p.only {
+			continue
+		}
 		if p.used[n-1] && time.Now().Before(p.reset[n-1]) {
 			if p.known[n-1] {
 				p.note(p.reset[n-1])

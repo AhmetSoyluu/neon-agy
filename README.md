@@ -10,11 +10,43 @@ Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI k
 
 Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) ve [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) gerekir. Antigravity CLI 1.6.2 ile denendi. Neon bağımsız bir yardımcı uygulamadır. Google tarafından yayımlanmamıştır.
 
-1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin. İsterseniz `Get-FileHash .\neon-1.2.0-windows-x64.zip` sonucunu sürümdeki SHA-256 değeriyle karşılaştırın.
+1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin. İsterseniz `Get-FileHash .\neon-1.3.0-windows-x64.zip` sonucunu sürümdeki SHA-256 değeriyle karşılaştırın.
 2. Arşivi yerel bir klasöre çıkarın. Taşınabilir kullanım için iki EXE dosyasını aynı klasörde tutun ve **Neon Panel.exe** dosyasını açın.
 3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatın. İzleyici çalışıyorsa `neon simge kapat` yazın. Yeni sürüm klasöründe `.\install.ps1 -Update` çalıştırın.
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.
 5. Her yeni profili bir kez etkinleştirin ve bir proje seçerek **Terminali aç** düğmesine basın. İlk açılış sorularını tamamlayın. Ürün geliştirme amaçlı veri paylaşımını kapalı tutmak için izin kutusunu boş bırakın ve `/config` içinde **Enable Telemetry** ayarını kontrol edin. `/exit` ile çıkıp tercih ettiğiniz hesabı etkinleştirin.
+
+## Claude Code ile ses ve video inceleme
+
+Neon 1.3, [AvenoxBeyin’in Kulak ve Göz paketini](https://github.com/avenoxai/avenoxbeyin/tree/89509f59455edf99a79e6b6debb32558996ede91/extras/kulak-goz) içerir. Beyin kasası gerekmez. [Claude Code kişisel becerisi](https://code.claude.com/docs/en/skills) bu bilgisayardaki proje klasörlerinden Neon’u çağırır. Gemini’ye giden medya isteklerini Neon yönetir. Claude Code kendi aboneliğini kullanmaya devam eder.
+
+### İlk kurulum
+
+Medya işlemleri için Python 3.11+, FFmpeg ve FFprobe gerekir. FFmpeg yoksa `winget install --id Gyan.FFmpeg.Essentials -e` ile kurup yeni bir terminal açın. Neon, varsa `%LOCALAPPDATA%\NeonAgy\tools\ffmpeg\bin` içindeki araçlara öncelik verir. Normal Neon oturumları için bu bağımlılıklar gerekmez.
+
+1. `neon kulak-goz kontrol` ile araçları, profilleri ve modeli denetleyin.
+2. Claude Code kuruluysa `neon kulak-goz claude kur` çalıştırın. İlk kurulumda `.\install.ps1 -ClaudeCode` da kullanılabilir. Neon’u kullanmaya devam edeceğiniz dizinden kurun.
+3. Yeni bir Claude Code oturumunda `/kulak-goz "C:\Videolar\taslak.mp4" videoyu izle ve konuşmadaki tekrarları bul` yazın. Doğal dilde de isteyebilirsiniz. Özel bir kayıt gönderilecekse Google’a aktarımı onaylayın. Gerekirse Claude Code komut çalıştırma izni ister.
+
+Kurulum yalnızca `~/.claude/skills/kulak-goz/SKILL.md` dosyasını ekler. `CLAUDE_CONFIG_DIR` tanımlıysa o konumu kullanır. Mevcut farklı bir beceri ve izin ayarları korunur. `neon kulak-goz claude durum` bağlantıyı denetler. `neon kulak-goz claude kaldir` yalnızca aynı içerikteki Neon becerisini kaldırır. Konum değiştirirken önce eski kurulumdan kaldırın.
+
+### Terminalden kullanım
+
+| Komut | İşlev |
+|---|---|
+| `neon kulak-goz istekler` | Altı hazır inceleme şablonunu gösterir. |
+| `neon kulak-goz izle "taslak.mp4" --kuru` | Yerel kopyaları hazırlar ve dilim sayısını gösterir. |
+| `neon kulak-goz izle "taslak.mp4" --istek izle-taslak --gonder` | Görüntü ve sesi inceleyip zaman damgalı rapor yazar. |
+| `neon kulak-goz dinle "kayit.wav" --istek dinle-tekrar --gonder` | Tekrar ve yanlış başlangıç adaylarını arar. |
+| `neon kulak-goz sor "kisa.mp4" "Hangi ses ne zaman duyuluyor?" --gonder --json` | Kısa bir MP4, WAV, MP3 veya M4A kopyası hakkında tek soru sorar. Doğrudan kopya sınırı 95 MB’tır. |
+| `neon kulak-goz kare "taslak.mp4" 0:12 --cevre 1 --json` | Kaynaktan yerel PNG kareleri çıkarır. |
+| `neon kulak-goz sinav --hizli` | İki yapay örneği Google’a göndererek ölçüm yapar. Gemini kotası kullanır. Yalnız yerel hazırlık için `--kuru` ekleyin. |
+
+**Veri paylaşımı.** `--gonder` seçildiğinde medya kopyası, soru ve varsa tarz metni Antigravity üzerinden Google’a gider. Özel bilgileri önceden ayıklayın. Claude Code raporu veya çıkarılan kareleri okursa bunlar Claude oturumunun bağlamına girer. Bu araç canlı mikrofon, kamera veya ekran erişimi sağlamaz. Uzun kayıtların kopyaları ve `bulgular.md`, `bulgular.json` raporları varsayılan olarak `%USERPROFILE%\kulak-goz-is` altında kalır. Başka bir çıktı konumu için `--is` kullanın. CLI geçmişini Antigravity yönetir.
+
+**Geçiş.** Neon her parçayı sırayla, ayrı bir geçici klasörde, plan ve sandbox seçenekleriyle inceler. Normal Neon oturumu açıksa önce onu kapatın. Otomatik geçiş açıkken Neon seçili hesaptan başlar, dolu hesapları atlar ve kota hatasında yalnızca o parçayı sıradaki uygun hesaba verir. Üç hesap da doluysa yenilenme sonrasında aynı komutu çalıştırın. `dinle` ve `izle` tamamlanan parçaları önbellekten kullanır. `--yeniden` tümünü tekrar işler. Projenin `neon devam` kaydı korunur.
+
+Neon, seçili dosyaya ait okuma işlemi tamamlanmamışsa veya farklı bir araç çağrısı görürse yanıtı kullanmaz. Bu kontrol modelin her ayrıntıyı doğru algıladığını garanti etmez. Önemli bulguları kaynak kare veya dökümle doğrulayın. [Ölçüm sınırları](extras/kulak-goz/SINIRLAR.md) · [MIT lisansı](extras/kulak-goz/LICENSE)
 
 ## Panelde neler var?
 
@@ -108,7 +140,7 @@ npm ci --prefix panel --ignore-scripts
 npm test --prefix panel
 ```
 
-Olağan testler Google oturumlarına erişmez. Canlı terminal testleri ayrı bir deneme konuşması, açıkça seçilen ortam değişkenleri ve gerçek hesaplar gerektirir. Bu testlerde kota sinyali kontrollü olarak üretilir. Gerçek hesap kotasını tüketmek gerekmez.
+Medya işlemcisinin çevrimdışı testlerini `python -B -m unittest discover -s extras/kulak-goz` ile çalıştırın. Olağan testler Google oturumlarına erişmez. Canlı terminal testleri ayrı bir deneme konuşması, açıkça seçilen ortam değişkenleri ve gerçek hesaplar gerektirir. `NEON_LIVE_MEDIA=1` ile çalıştırılan `TestLiveMediaRelay` üç hesaba yerel olarak üretilen kısa bir video gönderir. Normal medya çağrıları kota kullanır. Geçiş için ilk iki başarılı okumanın ardından kota hatası benzetilir.
 
 [Simge ve üretim istemi](panel/LOGO.md) · [Üçüncü taraf bildirimleri](THIRD_PARTY_NOTICES.txt)
 

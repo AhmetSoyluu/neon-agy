@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 const resumeMessage = "Önceki tur kota nedeniyle kesildi. Son kullanıcı isteğini ve kaydedilen ilerlemeyi kontrol ederek aynı görevde kaldığın yerden devam et. Bitmiş işlemleri tekrarlama. Sonucu belirsiz bir dış işlem veya geri alınamaz adım varsa yeniden çalıştırmadan önce kullanıcıya sor. Önceki görev görünmüyorsa tahminde bulunma, kullanıcıdan iste."
@@ -153,6 +152,31 @@ type Outcome struct {
 
 type runFunc func(int, Options) Outcome
 
+func (a *App) accountPool() Pool {
+	pool := Pool{start: a.cfg.Active}
+	if pool.start < 1 || pool.start > slots {
+		pool.start = 1
+	}
+	if a.cfg.Manual {
+		pool.only = pool.start
+	}
+	return pool
+}
+
+func (a *App) selectForTurn(n int) error {
+	if n == a.cfg.Active {
+		return nil
+	}
+	prev := a.cfg.Active
+	a.cfg.Active = n
+	if err := a.save(); err != nil {
+		a.cfg.Active = prev
+		return err
+	}
+	a.record("switched", n, prev)
+	return nil
+}
+
 func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account) error {
 	if err := a.restore(&o); err != nil {
 		return err
@@ -164,18 +188,8 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			o.Model = settings.Model
 		}
 	}
-	pool := Pool{start: a.cfg.Active}
-	if pool.start < 1 || pool.start > slots {
-		pool.start = 1
-	}
+	pool := a.accountPool()
 	for {
-		if a.cfg.Manual {
-			for n := 1; n <= slots; n++ {
-				if n != a.cfg.Active {
-					pool.remember(n, time.Time{})
-				}
-			}
-		}
 		n, err := pool.next(func(n int) Account { return inspect(n, o.Model) })
 		if err != nil {
 			if a.cfg.Manual {
@@ -186,13 +200,8 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			}
 			return err
 		}
-		if n != a.cfg.Active {
-			prev := a.cfg.Active
-			a.cfg.Active = n
-			if err := a.save(); err != nil {
-				return err
-			}
-			a.record("switched", n, prev)
+		if err := a.selectForTurn(n); err != nil {
+			return err
 		}
 		fmt.Fprintf(os.Stderr, "\n  Neon • Hesap %d/3", n)
 		if o.Pending {

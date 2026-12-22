@@ -19,14 +19,14 @@ try {
         throw 'This release targets windows/amd64.'
     }
     # Live tests are explicitly opt-in. Never run them while building a release.
-    foreach ($name in @('NEON_LIVE_DIR','NEON_LIVE_HANDOFF','NEON_LIVE_RELAY','NEON_TRAY_TEST')) {
+    foreach ($name in @('NEON_LIVE_DIR','NEON_LIVE_HANDOFF','NEON_LIVE_RELAY','NEON_LIVE_MEDIA','NEON_TRAY_TEST')) {
         if ([Environment]::GetEnvironmentVariable($name)) { throw "Unset $name before building." }
     }
     $outDir = Join-Path $PSScriptRoot 'dist'
     [void][IO.Directory]::CreateDirectory($outDir)
     Invoke-NeonGo mod download
     Invoke-NeonGo mod verify
-    Invoke-NeonGo run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --manifest gui --icon .\panel\neon.png --product-version 1.2.0.0 --file-version 1.2.0.0 --product-name 'Neon' --file-description 'Neon Hesap Merkezi'
+    Invoke-NeonGo run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --manifest gui --icon .\panel\neon.png --product-version 1.3.0.0 --file-version 1.3.0.0 --product-name 'Neon' --file-description 'Neon Hesap Merkezi'
     Invoke-NeonGo vet ./...
     Invoke-NeonGo vet -tags desktop ./...
     Invoke-NeonGo test -count=1 -timeout=90s ./...
@@ -40,7 +40,7 @@ try {
         # An allow-list prevents unrelated files in dist from entering the release.
         $files = @('neon.exe','Neon Panel.exe','README.md','THIRD_PARTY_NOTICES.txt','install.ps1')
         $paths = @($files | ForEach-Object { Join-Path $outDir $_ })
-        $zip = Join-Path $outDir 'neon-1.2.0-windows-x64.zip'
+        $zip = Join-Path $outDir 'neon-1.3.0-windows-x64.zip'
         Compress-Archive -LiteralPath $paths -DestinationPath $zip -CompressionLevel Optimal -Force
         $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::WriteAllText("$zip.sha256", "$hash  $([IO.Path]::GetFileName($zip))" + [Environment]::NewLine, [Text.Encoding]::ASCII)

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Update, [switch]$NoShortcut, [switch]$NoPath)
+param([switch]$Update, [switch]$NoShortcut, [switch]$NoPath, [switch]$ClaudeCode)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Neon requires Windows.' }
@@ -61,4 +61,8 @@ if (-not $NoPath) {
     }
 }
 Write-Host "Neon installed in $target"
+if ($ClaudeCode) {
+    & (Join-Path $target 'neon.exe') kulak-goz claude kur
+    if ($LASTEXITCODE -ne 0) { throw 'Neon installed. Could not install the Claude Code skill. Check the message above.' }
+}
 Write-Host 'Open a new terminal and run "neon panel".'

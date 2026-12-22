@@ -26,6 +26,10 @@ func main() {
 	}
 	err := dispatch(args)
 	if err != nil {
+		var code mediaExit
+		if errors.As(err, &code) {
+			os.Exit(int(code))
+		}
 		fmt.Fprintln(os.Stderr, "\n  Neon •", err)
 		if fromPanel {
 			fmt.Println("  Kapatmak için Enter tuşuna basın.")
@@ -55,11 +59,15 @@ func dispatch(args []string) error {
 			return openDesktop()
 		case "simge":
 			return trayCommand(args[1:])
+		case "kulak-goz":
+			return mediaCommand(args[1:])
+		case "_kg":
+			return mediaWorker(args[1:])
 		case "yardim", "--help", "-h", "help":
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.2.0 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.3.0 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -169,6 +177,9 @@ const helpText = `
   neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
   neon devam                  Bu klasördeki son Neon konuşmasını aç
   neon --conversation UUID    Belirli bir CLI konuşmasını sürdür
+  neon kulak-goz              Ses ve video inceleme komutlarını göster
+  neon kulak-goz kontrol      Medya araçlarını ve Gemini erişimini denetle
+  neon kulak-goz claude kur   Claude Code için /kulak-goz komutunu ekle
 
   neon durum                  Gemini kotalarını ve bağlı hesapları gör
   neon durum --model claude   Diğer model grubunun kotalarını gör
