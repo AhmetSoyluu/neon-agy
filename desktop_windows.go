@@ -75,6 +75,12 @@ func (d *Dashboard) handle(r Request) (any, error) {
 	defer d.edit.Unlock()
 	var err error
 	switch r.Action {
+	case "tray":
+		if r.Value {
+			err = ensureTray()
+		} else {
+			err = stopTray()
+		}
 	case "prefs":
 		prefs := a.preferences()
 		prefs.Refresh = r.Seconds
@@ -150,6 +156,10 @@ func runDesktop() error {
 	if err != nil {
 		return err
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--tray" {
+		return runTray(a)
+	}
+	_ = ensureTray()
 	mutexName, _ := windows.UTF16PtrFromString("Local\\Neon.Agy.Desktop.1")
 	mutex, e := windows.CreateMutex(nil, false, mutexName)
 	if mutex != 0 {
@@ -162,6 +172,9 @@ func runDesktop() error {
 		if hwnd != 0 {
 			dll.NewProc("ShowWindow").Call(hwnd, 9)
 			dll.NewProc("SetForegroundWindow").Call(hwnd)
+			if len(os.Args) == 2 && os.Args[1] == "--refresh" {
+				signalRefresh()
+			}
 			return nil
 		}
 		return errors.New("Neon paneli zaten açılıyor")
@@ -212,6 +225,10 @@ func runDesktop() error {
 		return fmt.Errorf("panel bağlantısı kurulamadı (%w)", err)
 	}
 	v.SetHtml(panelHTML(key))
+	stopListen := listenRefresh(func() {
+		v.Dispatch(func() { v.Eval("window.neonRefresh && window.neonRefresh()") })
+	})
+	defer stopListen()
 	v.Run()
 	return nil
 }

@@ -872,6 +872,26 @@ header {
 .live {
   color: var(--mint);
 }
+#tray {
+  padding: 2px 0;
+  color: var(--dim);
+  font-size: 12px;
+  gap: 7px;
+}
+#tray:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #657183;
+}
+#tray.online:before {
+  background: var(--mint);
+  box-shadow: 0 0 9px #49ecc956;
+}
+#tray:hover {
+  color: var(--mint);
+}
 #menu {
   position: fixed;
   z-index: 5;

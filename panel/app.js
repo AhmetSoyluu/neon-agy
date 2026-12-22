@@ -255,6 +255,9 @@
     $('status').innerHTML = state.Busy
       ? '<span class="live">Neon kullanımda</span> · Hesap değişiklikleri oturum bitince açılır'
       : icon('shield') + 'Ek AI kredileri kapalı';
+    $('tray').textContent = !known ? 'Neon 1.2' : state.Tray ? 'İzleyici açık' : 'İzleyici kapalı';
+    $('tray').classList.toggle('online', Boolean(state.Tray));
+    $('tray').title = 'Neon 1.2 · Bildirim alanı ayarları';
   }
   function draw() {
     const cmd = document.activeElement?.dataset?.cmd,
@@ -437,13 +440,17 @@
    )
    .join('')}</select></div>
  <label class="row optLabel">E-posta adreslerini göster<input id="showMail" type="checkbox" ${state.Prefs.Reveal ? 'checked' : ''}></label>
+ <label class="row optLabel"><span>Bildirim alanında Neon simgesi</span><input id="showTray" type="checkbox" ${state.Tray ? 'checked' : ''}></label>
+ <p class="hint">Mavi nokta bekleme, yeşil çalışan terminal, turuncu ise hesap uyarısı anlamına gelir. Simgeyi kapatırsan bir sonraki Neon açılışında yeniden görünür.</p>
  <div class="row"><div><strong>AI kredileri</strong><p>Neon oturumlarında ek harcama kapalı başlar.</p></div>${icon('shield')}</div>
  <p class="hint">Terminal için <strong>neon</strong>, bu panel için <strong>neon panel</strong> yazabilirsin. Kotalar yalnızca panel açıkken izlenir.</p>`,
       'Kaydet',
-      () => {
+      async () => {
         const params = { Seconds: Number($('frequency').value), Value: $('showMail').checked };
+        const tray = $('showTray').checked;
         closeDialog();
-        change('prefs', params, 'Ayarlar kaydedildi.');
+        if (!(await change('prefs', params, 'Ayarlar kaydedildi.'))) return;
+        if (tray !== Boolean(state.Tray)) await change('tray', { Value: tray });
       },
     );
   }
@@ -686,6 +693,7 @@
   window.addEventListener('focus', () => {
     if (known && !locked) check();
   });
+  window.neonRefresh = refresh;
   draw();
   rpc('state')
     .then((s) => setState(s))

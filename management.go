@@ -22,7 +22,7 @@ const panelName = "Neon Panel.exe"
 
 func hideConsole(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
 
-func openDesktop() error {
+func openDesktop(args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -31,7 +31,7 @@ func openDesktop() error {
 	if _, err = os.Stat(path); err != nil {
 		return errors.New("Neon Panel.exe bulunamadı. Programın iki dosyasını aynı klasöre koyun")
 	}
-	cmd := exec.Command(path)
+	cmd := exec.Command(path, args...)
 	cmd.Dir = filepath.Dir(self)
 	if err = cmd.Start(); err != nil {
 		return err
@@ -123,6 +123,7 @@ func (a *App) inUse() bool {
 type PanelState struct {
 	Active                         int
 	Auto, Busy, CanResume, Pending bool
+	Tray                           bool
 	Bound                          [slots]bool
 	Names                          [slots]string
 	Prefs                          Preferences
@@ -131,6 +132,7 @@ type PanelState struct {
 
 func (a *App) state() PanelState {
 	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
+	s.Tray = trayResponding()
 	for i, id := range a.cfg.IDs {
 		s.Bound[i] = id != ""
 	}

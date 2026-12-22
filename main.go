@@ -53,11 +53,13 @@ func dispatch(args []string) error {
 		switch args[0] {
 		case "panel":
 			return openDesktop()
+		case "simge":
+			return trayCommand(args[1:])
 		case "yardim", "--help", "-h", "help":
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.1 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.2.0 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -140,6 +142,10 @@ func dispatch(args []string) error {
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce neon kur komutuyla Google hesaplarınızı bağlayın")
 	}
+	stopIndicator := markSession()
+	defer stopIndicator()
+	// Monitoring is optional. A standalone CLI must still work without the panel.
+	_ = ensureTray()
 	if o.Print {
 		return a.execute(o, a.headless, a.inspect)
 	}
@@ -156,6 +162,9 @@ const helpText = `
 
   neon                        Etkileşimli Antigravity CLI oturumu
   neon panel                  Neon Hesap Merkezi'ni aç
+  neon simge                  Bildirim alanında Neon izleyicisini aç
+  neon simge durum            İzleyici ve terminal durumunu göster
+  neon simge kapat            Yalnızca bildirim simgesini kapat
   neon -i "İstek"             İlk mesajı gönder ve oturumu açık tut
   neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
   neon devam                  Bu klasördeki son Neon konuşmasını aç

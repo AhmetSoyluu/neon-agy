@@ -10,9 +10,9 @@ Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI k
 
 Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) ve [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) gerekir. Antigravity CLI 1.6.2 ile denendi. Neon bağımsız bir yardımcı uygulamadır. Google tarafından yayımlanmamıştır.
 
-1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin. İsterseniz `Get-FileHash .\neon-1.1.0-windows-x64.zip` sonucunu sürümdeki SHA-256 değeriyle karşılaştırın.
+1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin. İsterseniz `Get-FileHash .\neon-1.2.0-windows-x64.zip` sonucunu sürümdeki SHA-256 değeriyle karşılaştırın.
 2. Arşivi yerel bir klasöre çıkarın. Taşınabilir kullanım için iki EXE dosyasını aynı klasörde tutun ve **Neon Panel.exe** dosyasını açın.
-3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatıp `.\install.ps1 -Update` çalıştırın.
+3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatın. İzleyici çalışıyorsa `neon simge kapat` yazın. Yeni sürüm klasöründe `.\install.ps1 -Update` çalıştırın.
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.
 5. Her yeni profili bir kez etkinleştirin ve bir proje seçerek **Terminali aç** düğmesine basın. İlk açılış sorularını tamamlayın. Ürün geliştirme amaçlı veri paylaşımını kapalı tutmak için izin kutusunu boş bırakın ve `/config` içinde **Enable Telemetry** ayarını kontrol edin. `/exit` ile çıkıp tercih ettiğiniz hesabı etkinleştirin.
 
@@ -24,12 +24,29 @@ Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/
 - **Ayarlar** bölümünde güncelleme sıklığını elle, 30 saniye, 1, 2 veya 5 dakika olarak seçebilirsiniz. Varsayılan süre bir dakikadır. Panel kapandığında periyodik sorgular durur.
 - **Son etkinlikler** son 40 hesap işlemini gösterir. **Antigravity CLI** satırından son beş proje arasından seçim yapabilir, yeni bir terminal açabilir veya kayıtlı konuşmaya dönebilirsiniz.
 
+## Saatin yanındaki Neon simgesi
+
+`neon` ile çalışma oturumu başlattığınızda veya paneli açtığınızda bir bildirim simgesi eklenir. Windows simgeyi **^** menüsüne yerleştirebilir. Üzerine gelince etkin hesap numarasını, bağlı hesap sayısını ve otomatik geçiş durumunu görürsünüz. E-posta adresi ve proje yolu bu bilgiye dahil edilmez.
+
+| Simgenin köşesindeki nokta | Anlamı |
+|---|---|
+| 🔵 Mavi | İzleyici açık, Neon terminali beklemede. |
+| 🟢 Yeşil | Bir Neon CLI oturumu çalışıyor. Bu gösterge modelin o an yanıt ürettiğini belirtmez. |
+| 🟠 Turuncu | Bağlı profil yok veya yerel hesap yapılandırması okunamıyor. |
+
+Sol tık paneli açar. Sağ tık menüsünden kotaları panelde yenileyebilir veya izleyiciyi kapatabilirsiniz. Paneli kapatmak simgeyi kaldırmaz. Simgeyi kapatmak açık terminali etkilemez. İzleyici iki saniyede bir yerel durumu kontrol eder. Panel kapalıyken izlemenin kendisi Google’a kota sorgusu göndermez.
+
+İzleyici o anki Windows kullanıcı oturumunda çalışır. Windows başlangıcına eklenmez. Tek başına açmak için `neon simge`, çalıştığını doğrulamak için `neon simge durum` kullanın. [Microsoft bildirim alanı belgeleri](https://learn.microsoft.com/windows/win32/shell/notification-area)
+
 ## Günlük kullanım
 
 | Komut | Davranış |
 |---|---|
 | `neon` | Antigravity CLI’ı bu proje klasöründe açar. |
 | `neon panel` | Neon Hesap Merkezi’ni açar veya ön plana getirir. |
+| `neon simge` | Paneli açmadan bildirim simgesini başlatır. |
+| `neon simge durum` | Simgenin yanıt verip vermediğini ve çalışma durumunu bildirir. |
+| `neon simge kapat` | Yalnızca izleyiciyi kapatır. |
 | `neon -i "Projeyi incele"` | İlk mesajı gönderir ve terminali açık tutar. |
 | `neon -p "Test sonuçlarını özetle"` | Tek tur çalıştırır. Yanıtı standart çıktıya, durum mesajlarını hata akışına yazar. |
 | `neon devam` veya `neon -c` | Bu klasöre kaydedilen son Neon konuşmasını açar. Kota yüzünden yarım kaldıysa devam mesajını da gönderir. |

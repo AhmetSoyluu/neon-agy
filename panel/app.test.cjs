@@ -48,6 +48,7 @@ async function panel(t, options = {}) {
     if (Action === 'rename') state.Names[i] = Text;
     if (Action === 'prefs') Object.assign(state.Prefs, { Refresh: Seconds, Reveal: Value });
     if (Action === 'auto') state.Auto = Value;
+    if (Action === 'tray') state.Tray = Value;
     if (Action === 'select') state.Active = Slot;
     if (Action === 'remove') {
       state.Bound[i] = false;
@@ -69,7 +70,7 @@ async function panel(t, options = {}) {
     button.click();
     await turn();
   };
-  return { get, click, calls, state };
+  return { get, click, calls, state, win };
 }
 
 test('quota means, model switch and masked addresses', async (t) => {
@@ -183,4 +184,17 @@ test('empty setup and canceled folder picker never start the terminal', async (t
   const active = await panel(t);
   await active.click('[data-cmd="launch"]');
   assert.equal(active.calls.at(-1).Action, 'pick');
+});
+
+test('tray preferences and a tray refresh use the regular dashboard actions', async (t) => {
+  const { get, click, calls, state, win } = await panel(t, { state: { Tray: true } });
+  await click('[data-cmd="settings"]');
+  assert.equal(get('#showTray').checked, true);
+  get('#showTray').checked = false;
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(state.Tray, false);
+  assert.equal(calls.at(-1).Action, 'tray');
+  await win.neonRefresh();
+  assert.equal(calls.at(-1).Action, 'refresh');
+  assert.ok(!calls.some((r) => r.Action === 'launch'));
 });

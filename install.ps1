@@ -24,7 +24,7 @@ foreach ($name in $files.Keys) {
     }
 }
 $open = Get-Process -Name 'neon','Neon Panel' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $target }
-if ($open) { throw 'Exit Neon and its panel before installing the update.' }
+if ($open) { throw 'Exit the Neon terminal, close the panel and use "neon simge kapat" before installing the update.' }
 
 $panel = Join-Path $target 'Neon Panel.exe'
 if (-not $NoShortcut) {
