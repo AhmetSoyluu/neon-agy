@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Neon</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f8fb,#0c0f16);
+  --surface: light-dark(#fff,#151a24);
+  --soft: light-dark(#eef2f8,#1c2331);
+  --edge: light-dark(#dce2ec,#2c3444);
+  --ink: light-dark(#182235,#f4f6fb);
+  --muted: light-dark(#55627a,#a6b1c5);
+  --mint: light-dark(#05765d,#58e5c0);
+  --violet: light-dark(#7052c7,#ac98ff);
+  --tint: light-dark(#dcf7f0,#16322f);
+  --warn: light-dark(#9d421e,#ffaf90);
+  --pad: clamp(12px,3.3vw,34px);
+  --gap: clamp(12px,2.1vh,20px);
+  font: 14px/1.45 "Segoe UI Variable Text","Segoe UI",Arial,sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg);
+  color: var(--ink);
+}
+:root[data-theme="light"] { color-scheme: light }
+:root[data-theme="dark"] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+body, h1, h2, p { margin: 0 }
+h1 { font-size: 21px; font-weight: 680; letter-spacing: -.7px }
+h2 { font-size: 14px; font-weight: 620 }
+button, input, textarea, select { font: inherit; color: inherit }
+button, select, input[type="checkbox"] { cursor: pointer }
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  font-weight: 560; font-size: 13px; background: none; border: 1px solid transparent;
+  border-radius: 9px; padding: 7px 11px; min-height: 34px; line-height: 1.25;
+}
+button:hover:enabled { background: var(--soft); color: var(--ink) }
+button:disabled { cursor: default; opacity: .48 }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+button.primary { background: var(--mint); color: light-dark(#fff,#09211c); padding: 9px 15px }
+button.primary:hover:enabled { background: var(--mint); color: light-dark(#fff,#09211c); filter: brightness(1.08) }
+button.outline { background: var(--surface); border-color: var(--edge) }
+button.icon { padding: 6px; width: 34px; flex-shrink: 0; color: var(--muted) }
+svg { flex: none }
+.i { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+.row { display: flex; align-items: center; gap: 9px }
+.between { justify-content: space-between }
+.muted, small { color: var(--muted) }
+small { font-size: 12px }
+.warn { color: var(--warn) }
+main {
+  width: min(100%, 950px); height: 100dvh; min-height: 590px; margin: auto;
+  padding: min(3vh,24px) var(--pad) var(--gap);
+  display: flex; flex-direction: column; gap: var(--gap);
+}
+header, .quota, .toolbar, footer { flex-shrink: 0 }
+header small { margin-left: 4px; border-left: 1px solid var(--edge); padding-left: 13px }
+.mark { width: 32px; height: 32px }
+#notice {
+  font-size: 13px; padding: 9px 12px; background: var(--soft);
+  border-radius: 8px; overflow-wrap: anywhere; max-height: 115px; overflow: auto; flex-shrink: 0;
+}
+#notice:empty { display: none }
+.quota { background: var(--surface); border: 1px solid var(--edge); border-radius: 15px; padding: 10px 18px 14px }
+.quota .between { margin-bottom: 7px }
+#mode { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 5px }
+#mode::before { content: ""; display: block; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+#mode.auto { color: var(--mint) }
+#refresh[aria-busy=true] svg { animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(1turn) } }
+#accounts {
+  display: grid; grid-template-columns: minmax(112px, .7fr) repeat(2, minmax(0, 1fr));
+  column-gap: clamp(12px, 5vw, 48px); row-gap: 9px; align-items: center; font-size: 13px;
+}
+.legend { font-weight: 500; font-size: 12px; color: var(--muted) }
+.account { display: flex; align-items: center; gap: 8px; white-space: nowrap }
+.account.active { font-weight: 620 }
+.account small { font-size: 11px; overflow: hidden; text-overflow: ellipsis }
+.account.active small { color: var(--mint); border-radius: 6px; padding: 1px 6px; background: var(--tint) }
+.account.unavailable small { color: var(--warn); background: none; padding: 0 }
+.meter { display: grid; grid-template-columns: minmax(20px,1fr) 43px; align-items: center; text-align: right; gap: 6px }
+progress {
+  appearance: none; width: 100%; height: 6px; border-radius: 9px; overflow: hidden;
+  border: 0; background: var(--soft); color: var(--mint);
+}
+.week { color: var(--violet) }
+progress::-webkit-progress-bar { background: var(--soft) }
+progress::-webkit-progress-value { background: currentColor; border-radius: inherit }
+progress::-moz-progress-bar { background: currentColor; border-radius: inherit }
+#model { overflow-wrap: anywhere }
+#statusError { margin-top: 8px; font-size: 12px; color: var(--warn); overflow-wrap: anywhere }
+#statusError:empty { display: none }
+.switcher { display: flex; padding: 3px; gap: 2px; border-radius: 11px; background: var(--soft) }
+.switcher button { color: var(--muted); min-height: 31px; padding: 6px 14px }
+.switcher [aria-pressed=true], .switcher [aria-pressed=true]:hover:enabled {
+  color: var(--ink); border-color: var(--edge); background: var(--surface); box-shadow: 0 1px 4px #0001;
+}
+#new { color: var(--muted) }
+#chat, #media { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px }
+#thread { flex: 1; min-height: 0; overflow: auto; padding: 0 4px; display: flex; flex-direction: column; gap: 10px }
+#welcome { margin: auto; text-align: center; max-width: 390px; padding: 8px 0 }
+#welcome h2 { font-size: clamp(17px, 3vw, 23px); margin: 8px 0 5px; letter-spacing: -.45px }
+#welcome p { color: var(--muted); font-size: 13px }
+#welcome svg { display: block; margin: auto; width: 88px; height: 44px }
+.message { max-width: 100%; align-self: flex-start; padding: 4px 0 12px; flex-shrink: 0 }
+.message.user { align-self: flex-end; padding: 10px 15px; background: var(--soft); border-radius: 14px 14px 4px 14px; max-width: 90% }
+.message strong, #result strong { display: block; color: var(--mint); font-size: 12px; margin-bottom: 5px }
+.message p, #result p, #result small { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6 }
+.message.warn strong { color: var(--warn) }
+.composer { background: var(--surface); border: 1px solid var(--edge); border-radius: 16px; padding: 12px; flex-shrink: 0 }
+.composer:focus-within { border-color: var(--mint) }
+textarea { width: 100%; resize: none; font-size: 14px; background: transparent; border: 0; outline: none; padding: 0 3px; display: block }
+#message { height: 49px; max-height: min(22vh,180px); margin-bottom: 6px }
+textarea::placeholder, input::placeholder { opacity: .85; color: var(--muted) }
+footer { font-size: 12px; color: var(--muted); text-align: center; text-wrap: balance }
+#media { overflow: auto; padding: 3px; margin: -3px }
+#mediaForm, #result {
+  flex-shrink: 0; display: grid; grid-template-columns: minmax(0,1fr);
+  gap: 12px; background: var(--surface); border: 1px solid var(--edge);
+  border-radius: 15px; padding: clamp(12px, 2vw, 18px);
+}
+label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 530 }
+input:not([type="checkbox"]), select, #question {
+  width: 100%; min-height: 36px; padding: 8px 10px; font-weight: 400;
+  border: 1px solid var(--edge); border-radius: 8px; background: var(--bg);
+}
+#question:focus { outline: 2px solid var(--mint); outline-offset: 2px }
+.sourceRow { display: grid; grid-template-columns: 2fr 1fr; gap: 12px }
+#range { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 12px }
+#wholeLabel { flex-direction: row; align-items: center; min-height: 36px; gap: 6px }
+input[type=checkbox] { accent-color: var(--mint) }
+#range input:disabled { opacity: .55 }
+#actions { flex-wrap: wrap }
+#result { gap: 5px; margin-bottom: 5px }
+#result.warn strong { color: var(--warn) }
+#result:empty { display: none }
+@media (max-width: 560px) {
+  main { min-height: 565px; gap: 11px; padding: 12px }
+  header small, .shortcut { display: none }
+  .quota { padding: 7px 12px 11px }
+  #accounts { grid-template-columns: 105px repeat(2,minmax(0,1fr)); column-gap: 14px; row-gap: 7px; font-size: 12px }
+  .meter { grid-template-columns: 1fr; text-align: left; gap: 4px }
+  .meter progress { grid-row: 2; height: 4px }
+  .account { gap: 5px }
+  .switcher button { padding: 6px 10px }
+  #new { padding: 6px }
+  .sourceRow, #range { grid-template-columns: 1fr 1fr }
+  .sourceRow label, #wholeLabel { grid-column: 1 / -1 }
+  #wholeLabel { min-height: 20px }
+  footer { font-size: 11px }
+  #actions .row { width: 100%; justify-content: flex-end; flex-wrap: wrap }
+  #welcome svg { width: 66px; height: 33px }
+}
+@media (max-width: 390px) {
+  #updated, .compact { display: none }
+  #accounts { column-gap: 9px; grid-template-columns: minmax(80px,1.35fr) 1fr 1fr }
+  .switcher button { padding: 6px 8px }
+  .account { flex-wrap: wrap; gap: 1px 5px }
+  #welcome p { font-size: 12px }
+  #mode { font-size: 11px }
+}
+@media (max-height: 690px) {
+  #welcome svg { display: none }
+  #welcome h2 { margin-top: 0 }
+  main { gap: 10px; padding-block: 10px }
+}
+@media (prefers-reduced-motion: reduce) { #refresh[aria-busy=true] svg { animation: none } }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="neon"><stop stop-color="#23fbe0"/><stop offset=".52" stop-color="#2ccaff"/><stop offset="1" stop-color="#ac8aff"/></linearGradient>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M4 10a8.2 8.2 0 0 1 14-4l2 2m0-5v5h-5m5 6a8.2 8.2 0 0 1-14 4l-2-2m0 5v-5h5"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m4-11h2m-2 4h4"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="bubble" viewBox="0 0 24 24"><path d="M15 19H9l-5 3v-5a8 8 0 0 1-2-5v-1a8.5 8.5 0 0 1 8.5-8.5h3A8.5 8.5 0 0 1 22 11a8 8 0 0 1-7 8Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+    <symbol id="mediaIcon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+  </defs>
+</svg>
+<main>
+  <header class="row between">
+    <div class="row">
+      <svg class="mark" viewBox="0 0 36 36" aria-hidden="true"><rect width="35" height="35" x=".5" y=".5" rx="9" fill="#071239" stroke="#384a97"/><path d="M9 26V11Q9 7 12 10L24 26Q27 29 27 25V10" fill="none" stroke="url(#neon)" stroke-width="5" stroke-linecap="round"/></svg>
+      <h1>Neon</h1><small id="model">Antigravity</small>
+    </div>
+    <button id="manage" type="button" class="outline" title="Neon Hesap Merkezi’ni aç" disabled><svg class="i"><use href="#panel"/></svg>Hesapları yönet</button>
+  </header>
+  <div id="notice" role="status"></div>
+  <section class="quota" aria-label="Kalan kotalar">
+    <div class="row between">
+      <div class="row"><h2>Kalan kota</h2><span id="mode">Bağlanıyor</span></div>
+      <div class="row"><small id="updated"></small>
+        <button type="button" class="icon" id="refresh" title="Kotaları yenile" aria-label="Kotaları yenile" disabled><svg class="i"><use href="#repeat"/></svg></button>
+      </div>
+    </div>
+    <div id="accounts" aria-live="polite"></div>
+    <div id="statusError" role="status"></div>
+  </section>
+  <div class="row between toolbar">
+    <div class="switcher" role="group" aria-label="Çalışma alanı">
+      <button id="chatTab" type="button" aria-pressed="true" aria-controls="chat"><svg class="i"><use href="#bubble"/></svg>Sohbet</button>
+      <button id="mediaTab" type="button" aria-pressed="false" aria-controls="media"><svg class="i"><use href="#mediaIcon"/></svg>Medya</button>
+    </div>
+    <button id="new" type="button" title="Yeni sohbet başlat" aria-label="Yeni sohbet" disabled><svg class="i"><use href="#plus"/></svg><span class="compact">Yeni sohbet</span></button>
+  </div>
+  <section id="chat" aria-label="Neon sohbeti">
+    <div id="thread" role="log" aria-live="polite">
+      <div id="welcome">
+        <svg viewBox="0 0 88 44" aria-hidden="true"><path d="M4 20v4m8-8v12m8-18v24m8-29v34m8-24v14m8-18v22m8-30v38m8-29v20m8-24v28m8-20v12m8-8v4" fill="none" stroke="url(#neon)" stroke-width="4" stroke-linecap="round"/></svg>
+        <h2>Neon ile sohbet</h2>
+        <p id="hint">Bir soru yaz veya ses ve görüntü incelemek için Medya sekmesini aç.</p>
+      </div>
+    </div>
+    <form id="chatForm" class="composer">
+      <textarea id="message" rows="2" aria-label="Neon’a mesaj" placeholder="Neon’a bir soru yaz…" maxlength="5500" required></textarea>
+      <div class="row between">
+        <small id="sending" role="status"></small>
+        <button class="primary" id="ask" type="submit" disabled><svg class="i"><use href="#send"/></svg>Gönder</button>
+      </div>
+    </form>
+  </section>
+  <section id="media" aria-label="Medya inceleme" hidden>
+    <form id="mediaForm">
+      <div class="sourceRow">
+        <label>Bağlantı veya tam dosya yolu<input id="source" placeholder="https://youtu.be/… veya C:\Videolar\örnek.mp4" autocomplete="off" spellcheck="false" maxlength="4096" required></label>
+        <label>İnceleme türü<select id="analysis">
+          <option value="sor">Soru sor</option><option value="izle">İzle ve dinle</option><option value="dinle">Yalnız sesi dinle</option>
+        </select></label>
+      </div>
+      <div id="range">
+        <label>Başlangıç (sn)<input id="start" value="0" type="number" required min="0" max="86400" step="1"></label>
+        <label>Süre (sn)<input id="duration" value="25" type="number" required min="1" max="86400" step="1"></label>
+        <label id="wholeLabel"><input id="whole" type="checkbox">Tüm video</label>
+      </div>
+      <label>Ne öğrenmek istiyorsun?<textarea id="question" rows="2" placeholder="Görüntüde neler var, konuşmada neler anlatılıyor?" maxlength="3000"></textarea></label>
+      <div class="row between" id="actions">
+        <small id="mediaState" role="status">Planlama model kotası kullanmaz.</small>
+        <div class="row">
+          <button class="outline" id="plan" type="submit" disabled>Planla</button>
+          <button class="primary" id="analyze" type="submit" disabled>İncelemeye gönder</button>
+        </div>
+      </div>
+      <small id="consent">Gönderdiğinde seçilen kesit ve sorun Google’a iletilir.</small>
+    </form>
+    <div id="result" role="status"></div>
+  </section>
+  <footer>Bu panel Neon hesaplarını kullanır. Antigravity’nin kendi sohbet hesabı değişmez.</footer>
+</main>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  function element(tag, text = "", className = "") {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+  }
+
+  // The MCP Apps host is the only peer. Its iframe may have an opaque origin.
+  const pending = new Map();
+  let sequence = 0, connected = false, checking = false, fallback;
+  let lastUpdate = 0, workload = "", session = "", mediaLocal = false;
+  const post = payload => window.parent.postMessage({jsonrpc: "2.0", ...payload}, "*");
+  function rpc(method, params, deadline) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        if (method === "tools/call") post({method: "notifications/cancelled", params: {requestId: id}});
+        reject(new Error(method === "ui/initialize"
+          ? "Antigravity yanıt vermedi. Neon’u Eklentiler menüsünden yeniden aç."
+          : "Yanıt süresi doldu. Tekrar göndermeden önce Neon’un durumunu kontrol et."));
+      }, deadline);
+      pending.set(id, {resolve, reject, timer});
+      post({id, method, params});
+    });
+  }
+
+  function unwrap(result) {
+    const text = (result?.content || []).filter(item => item.type === "text").map(item => item.text).join("\n");
+    if (result?.isError) throw new Error(text || "Neon işlemi tamamlayamadı.");
+    if (result?.structuredContent) return result.structuredContent;
+    if (!text) throw new Error("Neon boş yanıt verdi.");
+    try {
+      const data = JSON.parse(text);
+      if (data && typeof data === "object") return data;
+    } catch { /* Plain text is also a valid MCP result. */ }
+    return {answer: text, message: text};
+  }
+  async function call(name, args = {}, deadline = 120000) {
+    return unwrap(await rpc("tools/call", {name, arguments: args}, deadline));
+  }
+
+  function hostContext(context) {
+    if (["light", "dark"].includes(context?.theme)) document.documentElement.dataset.theme = context.theme;
+  }
+  function scheduleCheck(delay) {
+    clearTimeout(fallback);
+    if (!lastUpdate && !checking) fallback = setTimeout(refresh, delay);
+  }
+  window.addEventListener("message", event => {
+    const msg = event.data;
+    if (event.source !== window.parent || window.parent === window || msg?.jsonrpc !== "2.0") return;
+    if (!msg.method) {
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      clearTimeout(waiter.timer);
+      if (msg.error) waiter.reject(new Error(msg.error.message || "Antigravity isteği reddetti."));
+      else waiter.resolve(msg.result);
+      return;
+    }
+    if (msg.id !== undefined) {
+      if (msg.method === "ui/resource-teardown" || msg.method === "ping") post({id: msg.id, result: {}});
+      else post({id: msg.id, error: {code: -32601, message: "Method not found"}});
+      return;
+    }
+    if (!connected) return;
+    switch (msg.method) {
+      case "ui/notifications/host-context-changed":
+        hostContext(msg.params);
+        break;
+      case "ui/notifications/tool-input":
+        // The launcher accepts {}. Never treat tool input as consent to send a job.
+        scheduleCheck(3000);
+        break;
+      case "ui/notifications/tool-result":
+        clearTimeout(fallback);
+        try {
+          const result = unwrap(msg.params);
+          if (Array.isArray(result.accounts)) renderStatus(result);
+          else if (!lastUpdate || (result.refresh && Date.now() - lastUpdate > 10000)) refresh();
+        } catch (error) { statusError(error.message); }
+        break;
+      case "ui/notifications/tool-cancelled":
+        clearTimeout(fallback);
+        statusError("Açılış iptal edildi. Yenile düğmesiyle tekrar dene.");
+        break;
+    }
+  });
+
+  function quotaBar(value, label, weekly) {
+    const raw = String(value ?? "").trim().replace("%", "").replace(",", ".");
+    const amount = raw === "" ? NaN : Number(raw);
+    const valid = Number.isFinite(amount) && amount >= 0 && amount <= 100;
+    const bar = element("progress", "", weekly ? "week" : "");
+    bar.max = 100;
+    bar.value = valid ? amount : 0;
+    bar.setAttribute("aria-label", label);
+    const percent = valid ? "%" + amount.toLocaleString("tr-TR") : "—";
+    bar.setAttribute("aria-valuetext", valid ? percent : "Bilinmiyor");
+    const cell = element("div", "", "meter");
+    cell.append(bar, element("span", percent));
+    return cell;
+  }
+  function accountRows(data = {}) {
+    const grid = $("accounts");
+    grid.replaceChildren(...["Hesap", "5 saat", "Haftalık"].map(s => element("div", s, "legend")));
+    for (let slot = 1; slot <= 3; slot++) {
+      const account = data.accounts?.find(a => Number(a.slot) === slot);
+      const active = Number(data.active) === slot;
+      const label = "Hesap " + slot;
+      const row = element("div", "", "account");
+      const status = !account ? "" : !account.ready ? "Bağlı değil" : account.empty ? "Kota dolu" : active ? "Etkin" : "";
+      row.classList.toggle("active", active);
+      row.classList.toggle("unavailable", !!account && (!account.ready || account.empty));
+      row.append(element("span", label));
+      if (status) row.append(element("small", status));
+      grid.append(row, quotaBar(account?.short, label + " 5 saat", false),
+                       quotaBar(account?.weekly, label + " haftalık", true));
+    }
+  }
+  function renderStatus(data) {
+    if (!Array.isArray(data.accounts)) throw new Error(data.message || "Kota bilgileri alınamadı.");
+    accountRows(data);
+    lastUpdate = Date.now();
+    $("mode").textContent = data.automatic ? "Otomatik geçiş" : "Elle seçim";
+    $("mode").classList.toggle("auto", !!data.automatic);
+    $("model").textContent = data.model || "Antigravity";
+    $("updated").textContent = new Date(lastUpdate).toLocaleTimeString("tr-TR", {hour: "2-digit", minute: "2-digit"});
+    $("statusError").textContent = data.busy ? "Neon başka bir işlem yürütüyor." :
+      data.ready === false ? "Kullanılabilir hesap yok. Hesapları yönet düğmesiyle bağlantılarını kontrol et." : "";
+    $("hint").textContent = data.automatic
+      ? "Kota bittiğinde Neon sıradaki uygun hesapla devam eder."
+      : "Elle seçim açık. Neon yalnızca seçtiğin hesabı kullanır.";
+  }
+  function statusError(text) {
+    $("statusError").textContent = text;
+    if (!lastUpdate) $("mode").textContent = "Bekleniyor";
+  }
+  async function refresh() {
+    if (!connected || checking) return;
+    clearTimeout(fallback);
+    checking = true;
+    $("refresh").disabled = true;
+    $("refresh").setAttribute("aria-busy", "true");
+    if (!lastUpdate) $("mode").textContent = "Kontrol ediliyor";
+    $("statusError").textContent = "";
+    try { renderStatus(await call("neon_durum")); }
+    catch (error) { statusError(error.message); }
+    finally {
+      checking = false;
+      $("refresh").disabled = false;
+      $("refresh").setAttribute("aria-busy", "false");
+    }
+  }
+  $("refresh").onclick = refresh;
+  function notice(text, warn = false) {
+    $("notice").classList.toggle("warn", warn);
+    $("notice").textContent = text;
+  }
+  $("manage").onclick = async () => {
+    if (!connected || $("manage").disabled) return;
+    $("manage").disabled = true;
+    notice("Hesap Merkezi açılıyor…");
+    try {
+      const result = await call("neon_panel", {}, 30000);
+      notice(result.message || "Hesap Merkezi açıldı.");
+    } catch (error) { notice(error.message, true); }
+    finally { $("manage").disabled = false; }
+  };
+
+  function switchTab(media) {
+    $("chat").hidden = media;
+    $("new").hidden = media;
+    $("media").hidden = !media;
+    $("chatTab").setAttribute("aria-pressed", String(!media));
+    $("mediaTab").setAttribute("aria-pressed", String(media));
+    if (media) $("source").focus();
+    else { $("message").focus(); $("thread").scrollTop = $("thread").scrollHeight; }
+  }
+  $("chatTab").onclick = () => switchTab(false);
+  $("mediaTab").onclick = () => switchTab(true);
+
+  function controls() {
+    const blocked = !connected || !!workload;
+    $("ask").disabled = blocked || !$("message").value.trim();
+    $("new").disabled = workload === "chat" || !$("welcome").hidden;
+    $("plan").disabled = blocked || !$("source").value.trim();
+    $("analyze").disabled = $("plan").disabled || !$("question").value.trim();
+    $("sending").textContent = workload === "chat" ? "Neon yanıtlıyor…" :
+      workload === "media" ? "Medya işlemi sürüyor…" : "Yeni satır için Shift + Enter";
+    $("sending").classList.toggle("shortcut", !workload);
+    if (workload !== "media") $("mediaState").textContent = workload === "chat"
+      ? "Sohbet yanıtı bekleniyor…" : "Planlama model kotası kullanmaz.";
+  }
+
+  function message(kind, text, slot) {
+    $("welcome").hidden = true;
+    const block = element("article", "", "message " + kind);
+    if (kind !== "user") block.append(element("strong", kind === "warn" ? "İşlem durdu" : slot ? "Neon · Hesap " + slot : "Neon"));
+    block.append(element("p", text));
+    $("thread").append(block);
+    $("thread").scrollTop = $("thread").scrollHeight;
+  }
+  function resizeMessage() {
+    const input = $("message");
+    input.style.height = "auto";
+    input.style.height = Math.max(49, input.scrollHeight) + "px";
+    controls();
+  }
+  $("new").onclick = () => {
+    if (workload === "chat") return;
+    session = "";
+    $("thread").replaceChildren($("welcome"));
+    $("welcome").hidden = false;
+    $("message").value = "";
+    resizeMessage();
+    $("message").focus();
+  };
+  $("message").oninput = resizeMessage;
+  $("message").onkeydown = event => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat && !$("ask").disabled) $("chatForm").requestSubmit($("ask"));
+  };
+  $("chatForm").onsubmit = async event => {
+    event.preventDefault();
+    const text = $("message").value.trim();
+    if (!connected || workload || !text) return;
+    workload = "chat";
+    notice("");
+    message("user", text);
+    $("message").value = "";
+    resizeMessage();
+    try {
+      const args = {message: text};
+      if (session) args.session = session;
+      const data = await call("neon_sohbet", args, 1800000);
+      if (!data.answer) throw new Error(data.message || "Yanıt alınamadı.");
+      if (data.session) session = data.session;
+      message("assistant", data.answer, data.slot);
+      refresh();
+    } catch (error) {
+      message("warn", error.message);
+      if (!$("message").value) $("message").value = text;
+    } finally {
+      workload = "";
+      resizeMessage();
+    }
+  };
+
+  function sourceType() {
+    const path = $("source").value.trim();
+    mediaLocal = !!path && !/^(?:https?:\/\/|(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)\/)/i.test(path);
+    $("range").hidden = mediaLocal;
+    $("start").disabled = $("duration").disabled = mediaLocal || $("whole").checked;
+    $("consent").textContent = mediaLocal
+      ? "Gönderdiğinde dosyanın içeriği ve sorun Google’a iletilir. Uzun dosyalarda İzle ve dinle veya Yalnız sesi dinle seç."
+      : $("whole").checked ? "Gönderdiğinde videonun tamamı ve sorun Google’a iletilir. Uzun kayıtlar için önce planla."
+      : "Gönderdiğinde seçilen kesit ve sorun Google’a iletilir.";
+    controls();
+  }
+  $("source").oninput = sourceType;
+  $("whole").onchange = sourceType;
+  $("question").oninput = controls;
+  function time(seconds) {
+    const s = Math.floor(+seconds);
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+  function resultView(data) {
+    const details = [];
+    if (data.slots?.length > 1) details.push("Hesaplar " + data.slots.join(" → "));
+    else if (data.slot) details.push("Hesap " + data.slot);
+    if (Number.isFinite(data.start) && Number.isFinite(data.end)) details.push(time(data.start) + " – " + time(data.end));
+    if (Number.isFinite(data.total)) details.push("Toplam " + time(data.total));
+    if (Number.isFinite(data.requests)) details.push(data.requests + " istek");
+    const verified = !!data.verified && !data.plan;
+    const title = data.plan ? "İnceleme planı" : verified ? "İnceleme tamamlandı" : "Okuma doğrulanamadı";
+    const result = $("result");
+    result.classList.toggle("warn", !verified && !data.plan);
+    result.append(element("strong", title));
+    if (details.length) result.append(element("small", details.join(" · ")));
+    if (data.answer) result.append(element("p", data.answer));
+    if (data.report) result.append(element("small", "Rapor · " + data.report));
+  }
+  $("mediaForm").onsubmit = async event => {
+    event.preventDefault();
+    const send = event.submitter === $("analyze");
+    if (!connected || workload || !event.submitter || event.submitter.disabled) return;
+    if (!["source", "start", "duration"].every(id => $(id).reportValidity())) return;
+    const source = $("source").value.trim();
+    const question = $("question").value.trim();
+    if (!source || (send && !question)) return;
+    const args = {source, mode: $("analysis").value, send, question: question || "İncelemeyi planla."};
+    if (!mediaLocal) {
+      args.start = $("whole").checked ? 0 : $("start").valueAsNumber;
+      if (!$("whole").checked) args.duration = $("duration").valueAsNumber;
+    }
+    workload = "media";
+    notice("");
+    $("result").replaceChildren();
+    $("mediaState").textContent = send ? "İnceleniyor…" : "Plan hazırlanıyor…";
+    for (const field of $("mediaForm").querySelectorAll("input, select, textarea")) field.disabled = true;
+    controls();
+    try {
+      const data = await call("neon_medya", args, 1800000);
+      resultView({...data, plan: !send || !!data.plan});
+      if (send) refresh();
+    } catch (error) {
+      $("result").classList.add("warn");
+      $("result").append(element("strong", "İşlem durdu"), element("p", error.message));
+    } finally {
+      workload = "";
+      for (const field of $("mediaForm").querySelectorAll("input, select, textarea")) field.disabled = false;
+      sourceType();
+      $("media").scrollTop = $("result").offsetTop - $("media").offsetTop;
+    }
+  };
+
+  async function initialize() {
+    accountRows();
+    controls();
+    if (window.parent === window) {
+      statusError("Bu paneli Antigravity uygulamasında Eklentiler menüsünden aç.");
+      return;
+    }
+    try {
+      const state = await rpc("ui/initialize", {
+        protocolVersion: "2026-01-26", appInfo: {name: "Neon", version: "1.0.0"},
+        appCapabilities: {availableDisplayModes: ["inline", "fullscreen", "pip"]}
+      }, 15000);
+      hostContext(state?.hostContext);
+      connected = true;
+      post({method: "ui/notifications/initialized", params: {}});
+      $("manage").disabled = false;
+      $("refresh").disabled = false;
+      controls();
+      scheduleCheck(1500);
+    } catch (error) { statusError(error.message); }
+  }
+  initialize();
+})();
+</script>
+</body>
+</html>

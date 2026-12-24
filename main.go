@@ -69,7 +69,7 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.4.0 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.5.1 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -79,6 +79,9 @@ func dispatch(args []string) error {
 	a, err := openApp()
 	if err != nil {
 		return err
+	}
+	if len(args) > 0 && args[0] == "izin" {
+		return a.permissionCommand(args[1:])
 	}
 	if len(args) == 0 || args[0] != "durum" {
 		unlock, err := a.lock()
@@ -159,6 +162,8 @@ func dispatch(args []string) error {
 	if o.Print {
 		return a.execute(o, a.headless, a.inspect)
 	}
+	// Resolve once so a quota handoff retains the original terminal policy.
+	a.applyTerminalPermissions(&o)
 	c, err := startConsole()
 	if err != nil {
 		return err
@@ -171,6 +176,10 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Etkileşimli Antigravity CLI oturumu
+  neon izin                   Terminalin kalıcı araç izni tercihini göster
+  neon izin atla              Araç isteklerini tüm projelerde otomatik onayla
+  neon izin normal            CLI'ın normal izin davranışına dön
+  neon --onayli               Yalnızca bu oturumda normal izinleri kullan
   neon panel                  Neon Hesap Merkezi'ni aç
   neon simge                  Bildirim alanında Neon izleyicisini aç
   neon simge durum            İzleyici ve terminal durumunu göster

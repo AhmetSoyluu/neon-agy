@@ -16,6 +16,19 @@ Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.
 5. Her yeni profili bir kez etkinleştirin ve bir proje seçerek **Terminali aç** düğmesine basın. İlk açılış sorularını tamamlayın. Ürün geliştirme amaçlı veri paylaşımını kapalı tutmak için izin kutusunu boş bırakın ve `/config` içinde **Enable Telemetry** ayarını kontrol edin. `/exit` ile çıkıp tercih ettiğiniz hesabı etkinleştirin.
 
+## Antigravity App içinde Neon
+
+Masaüstü uygulamasında **Plugins → Neon → Sohbet** yolunu açın. **Otomatik geçiş** açıkken Neon, bağlı hesaplardan birinin kotası dolduğunda sıradaki uygun hesapla devam etmeyi dener. Geçerli oturumlar arasında geçerken tekrar giriş yapmanız gerekmez. **Hesapları yönet** düğmesi Windows’taki Neon Hesap Merkezi’ni açar.
+
+Bu geçiş yalnızca Neon’a gönderilen işler için geçerlidir. Antigravity’nin ana sohbeti, giriş yaptığınız Google hesabının [kotasını](https://antigravity.google/docs/plans/) kullanır. [Eklenti](https://antigravity.google/docs/mcp-apps/) bu hesabı değiştirmez ve üç aboneliği birleştirmez.
+
+1. Windows’ta Neon 1.4 veya üstünü `install.ps1` ile kurun. Profilleri bağlayın. Python 3.11+ ve Antigravity App 2.34+ gerekir. App 2.42.0 ile denendi.
+2. Bu deponun kök dizininde PowerShell ile `.\extras\install-antigravity.ps1` çalıştırın. Antigravity App’i yeniden açın. Betik eklentiyi `%USERPROFILE%\.gemini\config\plugins\neon` altına kurar. Dizin Google uygulamaları arasında ortaktır. Neon araçlarını yalnızca masaüstü App’in panel desteğini bildiren istemcilere sunar.
+3. **Sohbet** sekmesi geçici bir klasörde metin sorularını işler. Ana sohbetin geçmişi ve açık projeniz otomatik aktarılmaz. Aynı Neon sohbetinde takip sorusu sorabilirsiniz. Eklenti yeniden başlarsa yeni bir sohbet açın. CLI konuşma kayıtlarını Antigravity yönetir.
+4. **Medya** sekmesinde bir YouTube bağlantısı veya yerel dosyanın tam yolunu girin. **Planla** model çağrısı yapmaz. **İncelemeye gönder** seçilen içeriği ve soruyu Google’a iletir. Medya araçlarının kurulumunu aşağıda bulabilirsiniz.
+
+Güncellemek için `.\extras\install-antigravity.ps1 -Update`, kaldırmak için `.\extras\install-antigravity.ps1 -Remove` kullanın. Klasör kullanımda ise önce Antigravity uygulamalarını kapatın. Çevrimdışı eklenti testlerini `python.exe -B extras/test_antigravity_app.py` ile çalıştırabilirsiniz.
+
 ## Claude Code ile ses ve video inceleme
 
 Neon 1.4, [AvenoxBeyin’in Kulak ve Göz paketini](https://github.com/avenoxai/avenoxbeyin/tree/89509f59455edf99a79e6b6debb32558996ede91/extras/kulak-goz) ve YouTube bağlantıları için destek içerir. Beyin kasası gerekmez. [Claude Code kişisel becerisi](https://code.claude.com/docs/en/skills) bu bilgisayardaki proje klasörlerinden Neon’u çağırır. Gemini’ye giden medya isteklerini Neon yönetir. Claude Code kendi aboneliğini kullanmaya devam eder.
@@ -110,6 +123,15 @@ Sol tık paneli açar. Sağ tık menüsünden kotaları panelde yenileyebilir ve
 | `neon kur` | İlk iki hesabın girişlerini kontrol eder ve eksikleri tamamlar. |
 | `neon yardim` | Seçenekleri ve örnekleri gösterir. |
 
+### Terminalde araç izinleri
+
+`neon izin` geçerli Windows kullanıcısının tercihini gösterir. Yeni kurulumlarda Antigravity CLI'ın normal izinleri geçerlidir.
+
+- `neon izin atla` sonraki tüm etkileşimli Neon oturumlarını `--dangerously-skip-permissions` ile başlatır. **Her proje klasöründe dosya değişiklikleri ve terminal komutları onay alınmadan çalışabilir.** Hesap geçişleri aynı ayarı korur.
+- `neon --onayli` yalnızca o oturumda normal izinleri kullanır. `neon izin normal` kalıcı tercihi geri alır.
+
+Tercih Windows kullanıcı profilindeki `%LOCALAPPDATA%\NeonAgy\terminal-permissions.txt` dosyasında saklanır. `neon -p`, medya araçları, Antigravity App ve doğrudan `agy` komutu bu ayarı kullanmaz.
+
 CLI ekranından çıkmak için `/exit` yazın. Neon açıkken başka bir Neon çalışma oturumu başlatılamaz. Aynı konuşmayı başka bir uygulamada eşzamanlı çalıştırmayın.
 
 ### Üçüncü hesabı ekleme
@@ -140,7 +162,7 @@ Bu araç tek kişinin kendi Google hesapları ve yerel Antigravity CLI için tas
 
 - Birinci hesap mevcut Windows Antigravity oturumunu kullanır. İkinci ve üçüncü hesap için yalnızca başlatılan CLI işleminde ayrı `USERPROFILE` ve `HOME` ile `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` kullanılır. Ek hesapların oturum dosyalarını Antigravity, `%LOCALAPPDATA%\NeonAgy\profiles` altında yönetir. Bu dizini paylaşmayın, Git’e eklemeyin veya ortak yedeklere koymayın. CLI’dan açılan bazı araçlar da bu farklı ana dizini görebilir.
 - Neon oturum açma işlemini Antigravity CLI’a bırakır. Hesap eşleştirmesi için e-posta özetleri, takma adlar, seçili hesap ve proje başına konuşma kimliği, model ve devam durumu saklar. Panel tercihleri ile son proje yolları `panel.json`, hesap olaylarının zamanı, türü ve yuva numaraları `activity.json` içinde yerel olarak saklanır. CLI kendi geçmişini ve günlüklerini yönetir.
-- CLI’ın `conversations`, `brain` ve `media_cas` dizinleri NTFS bağlantılarıyla aynı yerel kayda işaret eder. Konuşma geçmişi ve ekler bu Windows kullanıcısının profillerinde ortaktır. Devam edilen konuşmanın bağlamı sonraki Google hesabıyla işlenir. Bir profilde silinen konuşma diğerlerinde de silinebilir.
+- CLI’ın `conversations`, `brain` ve `media_cas` dizinleri ile Antigravity’nin genel `plugins`, `skills` ve `rules` dizinleri NTFS bağlantılarıyla aynı yerel kayda işaret eder; `mcp_config.json`, `skills.json` ve `plugins.json` dosyaları birinci profilden diğer profillere eşitlenir. Konuşma geçmişi, ekler, MCP sunucuları ve beceriler bu Windows kullanıcısının profillerinde ortaktır. Devam edilen konuşmanın bağlamı sonraki Google hesabıyla işlenir. Bir profilde silinen konuşma diğerlerinde de silinebilir. Kimlik doğrulama, `hooks.json`, `config.json`, kota önbelleği ve günlükler ayrı kalır.
 - Etkileşimli mod, CLI’ın geçici durum satırını ve `Stop` bildirimini kullanır. Özel bir `hooks.json` dosyası varsa üzerine yazılmaz. Bu durumda geçiş, hata durumu ve sıfır kotanın birlikte doğrulanabilmesine bağlıdır. Aksi halde Neon kendi geçici kancasını oluşturur ve normal çıkışta kaldırır.
 - Her Google hesabının kotası ayrı kalır. Dosya depolama seçeneği ve kota bildirimleri sürüme bağlıdır. Hesap değişimi desteklenmezse veya Google yeniden giriş isterse işlem durabilir. Yalnızca kendi hesaplarınızda ve [geçerli kullanım şartlarına](https://antigravity.google/terms/) uygun kullanın. Telemetriyi kapatmak Google’ın hizmeti sağlamak ve güvenliğini korumak için yaptığı veri işlemeyi durdurmaz.
 

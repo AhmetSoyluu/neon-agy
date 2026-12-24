@@ -17,10 +17,11 @@ const resumeMessage = "Önceki tur kota nedeniyle kesildi. Son kullanıcı iste�
 var conversationID = regexp.MustCompile("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
 
 type Options struct {
-	sameTrustedFolder        bool
-	ID, Model, Prompt        string
-	Args                     []string
-	Print, Continue, Pending bool
+	sameTrustedFolder                  bool
+	normalPermissions, skipPermissions bool
+	ID, Model, Prompt                  string
+	Args                               []string
+	Print, Continue, Pending           bool
 }
 
 func options(argv []string) (Options, error) {
@@ -30,6 +31,8 @@ func options(argv []string) (Options, error) {
 		key := args[0]
 		args = args[1:]
 		switch key {
+		case "--onayli":
+			o.normalPermissions = true
 		case "devam", "-c", "--continue":
 			o.Continue = true
 		case "--sandbox":
@@ -71,6 +74,9 @@ func options(argv []string) (Options, error) {
 
 func (o Options) cliArgs(settings string) []string {
 	args := []string{"--no-server", "--settings", settings}
+	if o.skipPermissions && !o.Print && !o.normalPermissions {
+		args = append(args, skipPermissionFlag)
+	}
 	args = append(args, o.Args...)
 	if o.Model != "" {
 		args = append(args, "--model", o.Model)

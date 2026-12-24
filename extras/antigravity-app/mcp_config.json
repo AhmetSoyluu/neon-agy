@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "app": {
+      "command": "python",
+      "args": [
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "${PLUGIN_ROOT}/server.py"
+      ],
+      "timeoutSeconds": 1800
+    }
+  }
+}

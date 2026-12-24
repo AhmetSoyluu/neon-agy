@@ -397,3 +397,95 @@ func TestQuotaBeforePrompt(t *testing.T) {
 		t.Fatal(err, calls)
 	}
 }
+
+func TestShareCustomizations(t *testing.T) {
+	a := testApp(t)
+	cfg1 := a.config(1)
+	for rel, content := range map[string]string{
+		filepath.Join("plugins", "blender", "plugin.json"): `{"name":"blender"}`,
+		filepath.Join("skills", "demo", "SKILL.md"):        "---\nname: demo\ndescription: demo\n---\n",
+		filepath.Join("rules", "style.md"):                 "rules",
+		"mcp_config.json":                                  `{"mcpServers":{"chrome-devtools":{"command":"node"}}}`,
+		"skills.json":                                      `{"entries":[]}`,
+		"plugins.json":                                     `{"entries":[]}`,
+		"hooks.json":                                       `{"profile":1}`,
+		"config.json":                                      `{"profile":1}`,
+	} {
+		p := filepath.Join(cfg1, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg2 := a.config(2)
+	if err := os.MkdirAll(cfg2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg2, "hooks.json"), []byte(`{"profile":2}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg2, "config.json"), []byte(`{"profile":2}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, n := range []int{2, 3} {
+		if err := a.prepare(n); err != nil {
+			t.Fatalf("prepare(%d): %v", n, err)
+		}
+		for _, rel := range []string{
+			filepath.Join("plugins", "blender", "plugin.json"),
+			filepath.Join("skills", "demo", "SKILL.md"),
+			filepath.Join("rules", "style.md"),
+			"mcp_config.json",
+			"skills.json",
+			"plugins.json",
+		} {
+			if _, err := os.Stat(filepath.Join(a.config(n), rel)); err != nil {
+				t.Errorf("slot %d missing shared %s: %v", n, rel, err)
+			}
+		}
+	}
+
+	// Junctions stay live without re-running prepare.
+	liveSkill := filepath.Join(cfg1, "skills", "live", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(liveSkill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveSkill, []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(cfg2, "skills", "live", "SKILL.md")); err != nil || string(raw) != "live" {
+		t.Fatalf("junction not live: %q %v", raw, err)
+	}
+
+	// Updating mcp_config.json in profile 1 updates profile 2 on prepare.
+	updatedMCP := `{"mcpServers":{"chrome-devtools":{"command":"node","args":["--updated"]}}}`
+	if err := os.WriteFile(filepath.Join(cfg1, "mcp_config.json"), []byte(updatedMCP), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.prepare(2); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(cfg2, "mcp_config.json")); err != nil || string(raw) != updatedMCP {
+		t.Fatalf("mcp_config not synced: %q %v", raw, err)
+	}
+
+	// Per-profile hooks.json and config.json remain untouched.
+	for _, name := range []string{"hooks.json", "config.json"} {
+		if raw, err := os.ReadFile(filepath.Join(cfg2, name)); err != nil || string(raw) != `{"profile":2}` {
+			t.Fatalf("%s overwritten: %q %v", name, raw, err)
+		}
+	}
+
+	// An unexpected non-junction directory is never overwritten.
+	b := testApp(t)
+	unexpected := filepath.Join(b.config(2), "skills")
+	if err := os.MkdirAll(unexpected, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.prepare(2); err == nil {
+		t.Fatal("accepted unexpected non-junction skills directory")
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -125,7 +126,8 @@ func (a *App) home(n int) string {
 	}
 	return filepath.Join(a.root, "profiles", strconv.Itoa(n))
 }
-func (a *App) data(n int) string { return filepath.Join(a.home(n), ".gemini", "antigravity-cli") }
+func (a *App) data(n int) string   { return filepath.Join(a.home(n), ".gemini", "antigravity-cli") }
+func (a *App) config(n int) string { return filepath.Join(a.home(n), ".gemini", "config") }
 
 // Avoid a shell command containing user paths. PowerShell reads only the two
 // paths from this child's environment. Never replace or delete existing data.
@@ -155,6 +157,60 @@ func ensureJunction(target, link string) error {
 	return nil
 }
 
+// Mirror a shared customization JSON file from profile 1 to profile n.
+// Keep unrelated files untouched and never overwrite symlinks or directories.
+func syncConfigFile(src, dst string) error {
+	info, err := os.Lstat(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("beklenmeyen dosya %s", src)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if existing, err := os.Lstat(dst); err == nil {
+		if !existing.Mode().IsRegular() {
+			return fmt.Errorf("beklenmeyen dosya %s. Üzerine yazılmadı", dst)
+		}
+		if cur, rerr := os.ReadFile(dst); rerr == nil && bytes.Equal(cur, data) {
+			return nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return atomicWrite(dst, data)
+}
+
+// Share Antigravity global customizations (plugins, skills, rules, MCP/manifest
+// JSON configs) from profile 1 to profile n while keeping auth, hooks.json,
+// config.json, projects and server state separate.
+func (a *App) shareCustomizations(n int) error {
+	if err := os.MkdirAll(a.config(n), 0700); err != nil {
+		return err
+	}
+	for _, dir := range []string{"plugins", "skills", "rules"} {
+		src := filepath.Join(a.config(1), dir)
+		if err := os.MkdirAll(src, 0700); err != nil {
+			return err
+		}
+		if err := ensureJunction(src, filepath.Join(a.config(n), dir)); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"mcp_config.json", "skills.json", "plugins.json"} {
+		if err := syncConfigFile(filepath.Join(a.config(1), name), filepath.Join(a.config(n), name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *App) prepare(n int) error {
 	if n < 1 || n > slots {
 		return errors.New("hesap numarası 1, 2 veya 3 olmalı")
@@ -165,8 +221,8 @@ func (a *App) prepare(n int) error {
 	if err := os.MkdirAll(a.data(n), 0700); err != nil {
 		return err
 	}
-	// Only the CLI's conversation data is shared. Keep authentication,
-	// configuration, usage cache, logs and server state separate.
+	// Share CLI conversation data and global Antigravity customizations.
+	// Keep authentication, hooks.json, config.json, usage cache, logs and server state separate.
 	for _, dir := range []string{"conversations", "brain", "media_cas"} {
 		src := filepath.Join(a.data(1), dir)
 		if err := os.MkdirAll(src, 0700); err != nil {
@@ -176,7 +232,7 @@ func (a *App) prepare(n int) error {
 			return err
 		}
 	}
-	return nil
+	return a.shareCustomizations(n)
 }
 
 func (a *App) env(n int) []string {
