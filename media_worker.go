@@ -261,7 +261,7 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 }
 
 func (a *App) analyzeMedia(slot int, dir string, req mediaRequest) (mediaReply, Outcome) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(req.Seconds+15)*time.Second)
+	ctx, cancel := context.WithTimeout(lifetime, time.Duration(req.Seconds+15)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cli, "--no-server", "--settings", "{\"useG1Credits\":false}",
 		"--model", req.Model, "--mode", "plan", "--sandbox", "--print-timeout", fmt.Sprintf("%ds", req.Seconds),
@@ -276,6 +276,7 @@ func (a *App) analyzeMedia(slot int, dir string, req mediaRequest) (mediaReply, 
 	if err = cmd.Start(); err != nil {
 		return mediaReply{}, Outcome{Err: err}
 	}
+	defer trackWorker(ctx, cmd)()
 	var reply mediaReply
 	file := filepath.Join(dir, filepath.Base(req.File))
 	result := scanTurn(pipe, io.Discard, io.Discard, func(e turnEvent) error { return reply.observe(e, file) })

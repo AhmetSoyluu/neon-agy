@@ -82,7 +82,11 @@ func mediaCommand(args []string) error {
 		cmd.Env = append(cmd.Env, "NEON_KG_FFMPEG="+filepath.Join(tools, "ffmpeg", "bin"),
 			"NEON_KG_YTDLP="+filepath.Join(tools, "yt-dlp", "yt-dlp.exe"))
 	}
-	if err = cmd.Run(); err != nil {
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	defer trackWorker(lifetime, cmd)()
+	if err = cmd.Wait(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() > 0 {
 			return mediaExit(exit.ExitCode())

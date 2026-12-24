@@ -99,7 +99,12 @@ Neon, seçili dosyaya ait okuma işlemi tamamlanmamışsa veya farklı bir araç
 | 🟢 Yeşil | Bir Neon CLI oturumu çalışıyor. Bu gösterge modelin o an yanıt ürettiğini belirtmez. |
 | 🟠 Turuncu | Bağlı profil yok veya yerel hesap yapılandırması okunamıyor. |
 
-Sol tık paneli açar. Sağ tık menüsünden kotaları panelde yenileyebilir veya izleyiciyi kapatabilirsiniz. Paneli kapatmak simgeyi kaldırmaz. Simgeyi kapatmak açık terminali etkilemez. İzleyici iki saniyede bir yerel durumu kontrol eder. Panel kapalıyken izlemenin kendisi Google’a kota sorgusu göndermez.
+Sol tık paneli açar. Sağ tıklayınca iki farklı kapatma seçeneği görürsünüz.
+
+- **Yalnızca simgeyi kapat** izleyiciyi durdurur. Panel ve açık terminal çalışmaya devam eder.
+- **Neon’dan çık** paneli, izleyiciyi, kota sorgularını ve açık Neon terminalini kapatır. Devam eden kodlama ve medya işleri de durur. Kaydedilmemiş ilerleme kaybolabilir. Google hesaplarından çıkış yapılmaz. Neon dışında açtığınız terminaller çalışmaya devam eder.
+
+Neon’u masaüstü kısayolundan, `neon panel` veya `neon` komutuyla yeniden açtığınızda izleyici otomatik başlar. Yarım kalan işi sürdürmek için ilgili proje klasöründe `neon devam` yazın. Yalnızca panelin penceresini kapatmak simgeyi kaldırmaz. İzleyici iki saniyede bir yerel durumu kontrol eder. Panel kapalıyken izleyici Google’a kota sorgusu göndermez.
 
 İzleyici o anki Windows kullanıcı oturumunda çalışır. Windows başlangıcına eklenmez. Tek başına açmak için `neon simge`, çalıştığını doğrulamak için `neon simge durum` kullanın. [Microsoft bildirim alanı belgeleri](https://learn.microsoft.com/windows/win32/shell/notification-area)
 
@@ -112,6 +117,7 @@ Sol tık paneli açar. Sağ tık menüsünden kotaları panelde yenileyebilir ve
 | `neon simge` | Paneli açmadan bildirim simgesini başlatır. |
 | `neon simge durum` | Simgenin yanıt verip vermediğini ve çalışma durumunu bildirir. |
 | `neon simge kapat` | Yalnızca izleyiciyi kapatır. |
+| `neon cikis` | Sağ tık menüsündeki **Neon’dan çık** ile aynı işlemi yapar. |
 | `neon -i "Projeyi incele"` | İlk mesajı gönderir ve terminali açık tutar. |
 | `neon -p "Test sonuçlarını özetle"` | Tek tur çalıştırır. Yanıtı standart çıktıya, durum mesajlarını hata akışına yazar. |
 | `neon devam` veya `neon -c` | Bu klasöre kaydedilen son Neon konuşmasını açar. Kota yüzünden yarım kaldıysa devam mesajını da gönderir. |

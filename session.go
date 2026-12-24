@@ -196,6 +196,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 	}
 	pool := a.accountPool()
 	for {
+		if err := lifetime.Err(); err != nil {
+			return err
+		}
 		n, err := pool.next(func(n int) Account { return inspect(n, o.Model) })
 		if err != nil {
 			if a.cfg.Manual {
@@ -204,6 +207,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			if o.Pending {
 				return fmt.Errorf("%w. Kaydedildi. Aynı klasörde neon devam ile sürdürün", err)
 			}
+			return err
+		}
+		if err := lifetime.Err(); err != nil {
 			return err
 		}
 		if err := a.selectForTurn(n); err != nil {
@@ -215,6 +221,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		}
 		fmt.Fprintln(os.Stderr)
 		result := run(n, o)
+		if err := lifetime.Err(); err != nil {
+			return err
+		}
 		if result.Model != "" {
 			o.Model = result.Model
 		}

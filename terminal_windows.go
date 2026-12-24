@@ -96,6 +96,7 @@ func (c *Console) quiet() bool {
 
 type childTerm struct {
 	console    windows.Handle
+	job        windows.Handle
 	input      *os.File
 	process    windows.Handle
 	outputDone chan struct{}
@@ -216,5 +217,8 @@ func (p *childTerm) close() {
 	_ = p.input.Close()
 	windows.ClosePseudoConsole(p.console)
 	windows.CloseHandle(p.process)
+	if p.job != 0 {
+		windows.CloseHandle(p.job)
+	}
 	<-p.outputDone
 }

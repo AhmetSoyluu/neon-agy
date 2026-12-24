@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	webview "github.com/jchv/go-webview2"
@@ -194,6 +196,9 @@ func runDesktop() error {
 		return errors.New("Windows WebView2 başlatılamadı")
 	}
 	defer v.Destroy()
+	// Destroy posts WM_CLOSE to this panel's own message pump.
+	stopExit := context.AfterFunc(lifetime, v.Destroy)
+	defer stopExit()
 	v.SetSize(int(min(w, 760*dpi/96)), int(min(h, 615*dpi/96)), webview.HintMin)
 	d := Dashboard{base: *a, hwnd: uintptr(v.Window())}
 	on := uint32(1)
@@ -206,19 +211,23 @@ func runDesktop() error {
 		return err
 	}
 	key := hex.EncodeToString(token)
+	var requests sync.WaitGroup
 	err = v.Bind("neonPost", func(capability string, id int, r Request) bool {
-		if key != capability || id < 1 {
+		if key != capability || id < 1 || lifetime.Err() != nil {
 			return false
 		}
-		go func() {
+		requests.Go(func() {
 			value, err := d.handle(r)
+			if lifetime.Err() != nil {
+				return
+			}
 			reply := map[string]any{"id": id, "data": value}
 			if err != nil {
 				reply["error"] = err.Error()
 			}
 			data, _ := json.Marshal(reply)
 			v.Dispatch(func() { v.Eval("window.neonAnswer && window.neonAnswer(" + string(data) + ")") })
-		}()
+		})
 		return true
 	})
 	if err != nil {
@@ -230,5 +239,13 @@ func runDesktop() error {
 	})
 	defer stopListen()
 	v.Run()
+	if lifetime.Err() != nil {
+		done := make(chan struct{})
+		go func() { requests.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
 	return nil
 }

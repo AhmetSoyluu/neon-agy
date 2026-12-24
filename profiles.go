@@ -254,7 +254,7 @@ func (a *App) env(n int) []string {
 }
 
 func (a *App) query(n int, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(lifetime, 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cli, args...)
 	hideConsole(cmd)
@@ -366,7 +366,7 @@ func (a *App) bind(n int, renew bool) error {
 			}
 		}
 		fmt.Printf("\n  Hesap %d/3  •  Tarayıcıda %d. Google AI Pro hesabınızı seçin.\n\n", n, n)
-		cmd := exec.Command(a.cli, "login")
+		cmd := exec.CommandContext(lifetime, a.cli, "login")
 		cmd.Dir = a.root
 		cmd.Env = a.env(n)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

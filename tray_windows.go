@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -15,6 +16,8 @@ import (
 // window receives Explorer's TaskbarCreated broadcast after an Explorer restart.
 const (
 	trayCallback  = 0x8000 + 71
+	menuHide      = 3
+	menuExit      = 4
 	wmTimer       = 0x0113
 	wmClose       = 0x0010
 	wmDestroy     = 0x0002
@@ -117,6 +120,24 @@ func addMenuEntry(menu uintptr, flags, id uintptr, label string) {
 	user32.NewProc("AppendMenuW").Call(menu, flags, id, uintptr(unsafe.Pointer(text)))
 }
 
+func (t *trayHost) newMenu() uintptr {
+	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
+	if menu == 0 {
+		return 0
+	}
+	addMenuEntry(menu, 1, 0, "Neon • "+t.current.Headline)
+	addMenuEntry(menu, 1, 0, t.current.Detail)
+	addMenuEntry(menu, 0x800, 0, "")
+	addMenuEntry(menu, 0, 1, "Hesap Merkezi’ni aç")
+	addMenuEntry(menu, 0, 2, "Kotaları yenile")
+	addMenuEntry(menu, 0x800, 0, "")
+	addMenuEntry(menu, 0, menuHide, "Yalnızca simgeyi kapat")
+	addMenuEntry(menu, 0x800, 0, "")
+	addMenuEntry(menu, 0, menuExit, "Neon’dan çık")
+	user32.NewProc("SetMenuDefaultItem").Call(menu, 1, 0)
+	return menu
+}
+
 func (t *trayHost) menu() {
 	if t.inMenu {
 		return
@@ -124,19 +145,11 @@ func (t *trayHost) menu() {
 	t.inMenu = true
 	defer func() { t.inMenu = false }()
 	t.sync()
-	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
+	menu := t.newMenu()
 	if menu == 0 {
 		return
 	}
 	defer user32.NewProc("DestroyMenu").Call(menu)
-	addMenuEntry(menu, 1, 0, "Neon • "+t.current.Headline)
-	addMenuEntry(menu, 1, 0, t.current.Detail)
-	addMenuEntry(menu, 0x800, 0, "")
-	addMenuEntry(menu, 0, 1, "Hesap Merkezi’ni aç")
-	addMenuEntry(menu, 0, 2, "Kotaları yenile")
-	addMenuEntry(menu, 0x800, 0, "")
-	addMenuEntry(menu, 0, 3, "İzleyiciyi kapat")
-	user32.NewProc("SetMenuDefaultItem").Call(menu, 1, 0)
 	var pt winPoint
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&pt)))
 	user32.NewProc("SetForegroundWindow").Call(t.window)
@@ -148,8 +161,12 @@ func (t *trayHost) menu() {
 		t.open(false)
 	case 2:
 		t.open(true)
-	case 3:
+	case menuHide:
 		user32.NewProc("PostMessageW").Call(t.window, wmClose, 0, 0)
+	case menuExit:
+		if err := signalExit(exitEvent); err != nil {
+			windows.MessageBox(windows.HWND(t.window), winText(err.Error()), winText(desktopTitle), windows.MB_ICONERROR)
+		}
 	}
 }
 func (t *trayHost) proc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -245,6 +262,10 @@ func runTray(a *App) error {
 		return fmt.Errorf("bildirim penceresi oluşturulamadı: %w", e)
 	}
 	t.window = hwnd
+	stopExit := context.AfterFunc(lifetime, func() {
+		user32.NewProc("PostMessageW").Call(hwnd, wmClose, 0, 0)
+	})
+	defer stopExit()
 	timer, _, e := user32.NewProc("SetTimer").Call(hwnd, 1, 2000, 0)
 	if timer == 0 {
 		user32.NewProc("DestroyWindow").Call(hwnd)

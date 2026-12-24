@@ -43,6 +43,26 @@ func TestMonitorOnlyReportsRunningSessions(t *testing.T) {
 	}
 }
 
+func TestTrayExitAndHideAreSeparate(t *testing.T) {
+	host := trayHost{current: monitorState{Headline: "Neon", Detail: "Test"}}
+	menu := host.newMenu()
+	if menu == 0 {
+		t.Fatal("could not create native menu")
+	}
+	defer user32.NewProc("DestroyMenu").Call(menu)
+	for _, entry := range []struct {
+		id    uintptr
+		label string
+	}{{menuHide, "Yalnızca simgeyi kapat"}, {menuExit, "Neon’dan çık"}} {
+		var buf [96]uint16
+		n, _, _ := user32.NewProc("GetMenuStringW").Call(menu, entry.id, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+		flags, _, _ := user32.NewProc("GetMenuState").Call(menu, entry.id, 0)
+		if n == 0 || windows.UTF16ToString(buf[:]) != entry.label || flags&3 != 0 {
+			t.Fatalf("missing or inactive: %s", entry.label)
+		}
+	}
+}
+
 func TestTrayResources(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) == 8 {
 		if unsafe.Sizeof(notificationData{}) != 976 || unsafe.Sizeof(windowMessage{}) != 48 || unsafe.Sizeof(windowClass{}) != 80 || unsafe.Sizeof(bitmapHeader{}) != 40 {

@@ -53,6 +53,9 @@ func trayWindow() uintptr {
 }
 
 func ensureTray() error {
+	if err := lifetime.Err(); err != nil {
+		return err
+	}
 	if trayWindow() != 0 {
 		return nil
 	}

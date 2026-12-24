@@ -35,6 +35,7 @@ func (a *App) interactive(c *Console, n int, o Options) Outcome {
 		return Outcome{Err: err}
 	}
 	defer p.close()
+	p.job = childJob(p.process)
 	c.attach(p.input)
 	defer c.attach(nil)
 	return a.watch(c, p, n, o, dir)
@@ -81,7 +82,14 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 	var pending Outcome
 	for {
 		select {
+		case <-lifetime.Done():
+			c.attach(nil)
+			p.shutdown()
+			return Outcome{Err: lifetime.Err()}
 		case wait := <-p.wait:
+			if lifetime.Err() != nil && p.job != 0 {
+				stopChild(p.job, p.process)
+			}
 			if !switched.IsZero() {
 				pending.Err = wait
 				return pending
@@ -175,6 +183,28 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				fmt.Fprintln(os.Stderr, "\n  Neon • Geçiş için mevcut CLI oturumunu kapatın.")
 			}
 		}
+	}
+}
+
+// Ctrl+C twice is agy's native exit gesture. Restrict it to the child's
+// private ConPTY. No command or synthetic prompt goes into a project shell.
+func (p *childTerm) shutdown() {
+	timer := time.NewTimer(4 * time.Second)
+	defer timer.Stop()
+	for i := 0; i < 2; i++ {
+		_, _ = p.input.Write([]byte{3})
+		if i == 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	select {
+	case <-p.wait:
+		if p.job != 0 {
+			stopChild(p.job, p.process)
+		}
+	case <-timer.C:
+		stopChild(p.job, p.process)
+		<-p.wait
 	}
 }
 

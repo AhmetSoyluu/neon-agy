@@ -255,9 +255,9 @@
     $('status').innerHTML = state.Busy
       ? '<span class="live">Neon kullanımda</span> · Hesap değişiklikleri oturum bitince açılır'
       : icon('shield') + 'Ek AI kredileri kapalı';
-    $('tray').textContent = !known ? 'Neon 1.2' : state.Tray ? 'İzleyici açık' : 'İzleyici kapalı';
+    $('tray').textContent = !known ? 'Neon' : state.Tray ? 'İzleyici açık' : 'İzleyici kapalı';
     $('tray').classList.toggle('online', Boolean(state.Tray));
-    $('tray').title = 'Neon 1.2 · Bildirim alanı ayarları';
+    $('tray').title = 'Neon · Bildirim alanı ayarları';
   }
   function draw() {
     const cmd = document.activeElement?.dataset?.cmd,
@@ -441,7 +441,7 @@
    .join('')}</select></div>
  <label class="row optLabel">E-posta adreslerini göster<input id="showMail" type="checkbox" ${state.Prefs.Reveal ? 'checked' : ''}></label>
  <label class="row optLabel"><span>Bildirim alanında Neon simgesi</span><input id="showTray" type="checkbox" ${state.Tray ? 'checked' : ''}></label>
- <p class="hint">Mavi nokta bekleme, yeşil çalışan terminal, turuncu ise hesap uyarısı anlamına gelir. Simgeyi kapatırsan bir sonraki Neon açılışında yeniden görünür.</p>
+ <p class="hint">Tüm Neon işlemlerini durdurmak için simgeye sağ tıkla ve “Neon’dan çık” seçeneğini kullan. Neon’u yeniden açınca izleyici de başlar.</p>
  <div class="row"><div><strong>AI kredileri</strong><p>Neon oturumlarında ek harcama kapalı başlar.</p></div>${icon('shield')}</div>
  <p class="hint">Terminal için <strong>neon</strong>, bu panel için <strong>neon panel</strong> yazabilirsin. Kotalar yalnızca panel açıkken izlenir.</p>`,
       'Kaydet',

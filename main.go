@@ -11,34 +11,62 @@ import (
 var desktopStart func()
 
 func main() {
-	if desktopStart != nil {
-		desktopStart()
-		return
-	}
 	args := os.Args[1:]
 	fromPanel := len(args) > 0 && args[0] == "_project"
 	if fromPanel {
 		args = args[1:]
 	}
-	if len(args) == 1 && (args[0] == "_stop" || args[0] == "_status") {
+	if desktopStart == nil && len(args) == 1 && (args[0] == "_stop" || args[0] == "_status") {
 		helper(args[0])
 		return
 	}
-	err := dispatch(args)
+	if desktopStart == nil && len(args) == 1 && (args[0] == "cikis" || args[0] == "çıkış") {
+		if err := exitNeon(); err != nil {
+			fmt.Fprintln(os.Stderr, "  Neon •", err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(runNeon(args, fromPanel))
+}
+
+func runNeon(args []string, fromPanel bool) int {
+	ctx, leave, err := joinLifetime(exitEvent)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "  Neon •", err)
+		return 1
+	}
+	lifetime = ctx
+	defer leave()
+	if desktopStart != nil {
+		desktopStart()
+		return 0
+	}
+	err = dispatch(args)
+	if ctx.Err() != nil {
+		return 130
+	}
 	if err != nil {
 		var code mediaExit
 		if errors.As(err, &code) {
-			os.Exit(int(code))
+			return int(code)
 		}
 		fmt.Fprintln(os.Stderr, "\n  Neon •", err)
 		if fromPanel {
 			fmt.Println("  Kapatmak için Enter tuşuna basın.")
-			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+			done := make(chan struct{})
+			go func() {
+				_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
 		}
+		return 1
 	}
-	if err != nil {
-		os.Exit(1)
-	}
+	return 0
 }
 
 func slotArg(args []string) (int, error) {
@@ -69,7 +97,7 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.5.1 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.5.2 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -184,6 +212,7 @@ const helpText = `
   neon simge                  Bildirim alanında Neon izleyicisini aç
   neon simge durum            İzleyici ve terminal durumunu göster
   neon simge kapat            Yalnızca bildirim simgesini kapat
+  neon cikis                  Paneli, izleyiciyi ve Neon işlerini kapat
   neon -i "İstek"             İlk mesajı gönder ve oturumu açık tut
   neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
   neon devam                  Bu klasördeki son Neon konuşmasını aç

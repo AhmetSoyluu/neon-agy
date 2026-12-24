@@ -131,6 +131,7 @@ func (a *App) headless(n int, o Options) Outcome {
 	if err = cmd.Start(); err != nil {
 		return Outcome{Err: err}
 	}
+	defer trackWorker(lifetime, cmd)()
 	r := readTurn(pipe, os.Stdout, os.Stderr)
 	if r.Err != nil {
 		_ = pipe.Close()
