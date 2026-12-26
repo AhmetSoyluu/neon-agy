@@ -55,6 +55,11 @@ func (a *App) activities() []Activity {
 	return entries
 }
 func (a *App) record(kind string, slot, previous int) {
+	unlock, err := a.guard(activityGuard)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	entries := a.activities()
 	entries = append([]Activity{{time.Now().UnixMilli(), kind, slot, previous}}, entries[:min(39, len(entries))]...)
 	data, _ := json.Marshal(entries)
@@ -108,11 +113,19 @@ func (a *App) chooseProject(path string) error {
 	return a.savePrefs(p)
 }
 func (a *App) inUse() bool {
+	return a.profileBlocked(windows.GENERIC_WRITE)
+}
+
+func (a *App) editing() bool {
+	return a.profileBlocked(windows.GENERIC_READ)
+}
+
+func (a *App) profileBlocked(access uint32) bool {
 	path, err := windows.UTF16PtrFromString(filepath.Join(a.root, "active.lock"))
 	if err != nil {
 		return true
 	}
-	h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(path, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return !errors.Is(err, windows.ERROR_FILE_NOT_FOUND)
 	}
@@ -123,7 +136,7 @@ func (a *App) inUse() bool {
 type PanelState struct {
 	Active                         int
 	Auto, Busy, CanResume, Pending bool
-	Tray                           bool
+	Tray, Editing                  bool
 	Bound                          [slots]bool
 	Names                          [slots]string
 	Prefs                          Preferences
@@ -133,6 +146,7 @@ type PanelState struct {
 func (a *App) state() PanelState {
 	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
 	s.Tray = trayResponding()
+	s.Editing = a.editing()
 	for i, id := range a.cfg.IDs {
 		s.Bound[i] = id != ""
 	}
@@ -217,8 +231,8 @@ type Request struct {
 	Value         bool
 }
 
-// All mutations of profiles.json take the same exclusive lock as a real
-// terminal run. A detached account stays signed in to its own official CLI.
+// Profile edits require all sessions to finish. A detached account stays
+// signed in to its own official CLI.
 func (a *App) change(req Request) error {
 	unlock, err := a.lock()
 	if err != nil {
@@ -325,8 +339,8 @@ func (a *App) child(dir string, wait bool, args ...string) error {
 	return nil
 }
 func (a *App) launchProject(resume bool) error {
-	if a.inUse() {
-		return errors.New("bir Neon terminali zaten açık")
+	if a.editing() {
+		return errors.New("hesap işlemi sürüyor")
 	}
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce bir Google hesabı bağlayın")

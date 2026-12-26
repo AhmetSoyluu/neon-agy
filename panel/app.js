@@ -247,13 +247,13 @@
     const recent = state.Prefs.Recent || [],
       path = recent[0] || '';
     $('terminal').innerHTML =
-      `<div class="launchTitle"><i>${icon('terminal')}</i><div><h3>Antigravity CLI</h3><p>${state.Busy ? 'Neon şu anda kullanımda' : state.Pending ? 'Yarım kalan görev var' : 'Seçilen projede çalışmaya başla'}</p></div></div>
+      `<div class="launchTitle"><i>${icon('terminal')}</i><div><h3>Antigravity CLI</h3><p>${state.Editing ? 'Hesap işlemi sürüyor' : state.Pending ? 'Yarım kalan görev var' : state.Busy ? 'Yeni bir terminal daha açabilirsin' : 'Seçilen projede çalışmaya başla'}</p></div></div>
  <div class="folder"><button data-cmd="pick" title="${esc(path || 'Proje klasörü seç')}" ${disabled(locked)}>${icon('folder')}<span dir="auto">${esc(path || 'Proje klasörü seç')}</span></button>
  ${recent.length ? `<button class="arrow" aria-label="Son projeler" data-cmd="recent">${icon('down')}</button>` : ''}</div>
- <div class="startGroup"><button class="primary" data-cmd="${state.Pending ? 'resume' : 'launch'}"${disabled(locked || !count() || state.Busy)}>${state.Pending ? 'Devam et' : 'Terminali aç'}${icon('arrow')}</button>
- ${state.CanResume ? `<button class="primary again" title="Oturum seçenekleri" aria-label="Oturum seçenekleri" data-cmd="launchMenu"${disabled(locked || state.Busy || !count())}>${icon('down')}</button>` : ''}</div>`;
+ <div class="startGroup"><button class="primary" data-cmd="${state.Pending ? 'resume' : 'launch'}"${disabled(locked || !count() || state.Editing)}>${state.Pending ? 'Devam et' : 'Terminali aç'}${icon('arrow')}</button>
+ ${state.CanResume ? `<button class="primary again" title="Oturum seçenekleri" aria-label="Oturum seçenekleri" data-cmd="launchMenu"${disabled(locked || state.Editing || !count())}>${icon('down')}</button>` : ''}</div>`;
     $('status').innerHTML = state.Busy
-      ? '<span class="live">Neon kullanımda</span> · Hesap değişiklikleri oturum bitince açılır'
+      ? '<span class="live">Neon kullanımda</span> · Hesaplar tüm işler bitince düzenlenebilir'
       : icon('shield') + 'Ek AI kredileri kapalı';
     $('tray').textContent = !known ? 'Neon' : state.Tray ? 'İzleyici açık' : 'İzleyici kapalı';
     $('tray').classList.toggle('online', Boolean(state.Tray));

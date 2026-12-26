@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 type Event struct {
@@ -142,6 +144,13 @@ func hookData() []byte {
 func (a *App) installHook(n int) (func(), bool) {
 	path := filepath.Join(a.home(n), ".gemini", "config", "hooks.json")
 	noop := func() {}
+	edit := hookEditBase + uint32(n)
+	users := hookUserBase + uint32(n)
+	unlock, err := a.guard(edit)
+	if err != nil {
+		return noop, false
+	}
+	defer unlock()
 	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
 		return noop, false
 	}
@@ -159,7 +168,24 @@ func (a *App) installHook(n int) (func(), bool) {
 			return noop, false
 		}
 	}
+	// Every terminal using this profile holds a shared range. Removing
+	// the hook requires exclusive access while new installers are blocked.
+	release, err := a.rangeLock(users, 0)
+	if err != nil {
+		return noop, false
+	}
 	return func() {
+		unlock, err := a.guard(edit)
+		release()
+		if err != nil {
+			return
+		}
+		defer unlock()
+		last, err := a.rangeLock(users, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
+		if err != nil {
+			return
+		}
+		defer last()
 		current, err := os.ReadFile(path)
 		if err == nil && bytes.Equal(current, data) {
 			_ = os.Remove(path)

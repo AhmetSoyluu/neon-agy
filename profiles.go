@@ -104,15 +104,32 @@ func (a *App) save() error {
 	return atomicWrite(filepath.Join(a.root, "profiles.json"), data)
 }
 
-// The lock is owned by the Windows handle, so a crash cannot leave it locked.
+// Profile edits exclude all workers. Independent CLI and media workers
+// share read handles until the last one exits, including on a crash.
 func (a *App) lock() (func(), error) {
+	return a.profileLock(windows.GENERIC_WRITE, 0)
+}
+
+func (a *App) sessionLock() (func(), error) {
+	return a.profileLock(windows.GENERIC_READ, windows.FILE_SHARE_READ)
+}
+
+func (a *App) profileLock(access, share uint32) (func(), error) {
 	path, err := windows.UTF16PtrFromString(filepath.Join(a.root, "active.lock"))
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(path, windows.GENERIC_WRITE, 0, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(path, access, share, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	// A dashboard probe may briefly hold a write handle.
+	if share != 0 && errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		time.Sleep(20 * time.Millisecond)
+		h, err = windows.CreateFile(path, access, share, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	}
 	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		return nil, errors.New("başka bir Neon oturumu açık. Önce o oturumu kapatın")
+		if share != 0 {
+			return nil, errors.New("hesap işlemi sürüyor. İşlem bitince tekrar deneyin")
+		}
+		return nil, errors.New("hesapları düzenlemek için açık Neon oturumlarını ve hesap işlemlerini tamamlayın")
 	}
 	if err != nil {
 		return nil, err
@@ -218,6 +235,11 @@ func (a *App) prepare(n int) error {
 	if n == 1 {
 		return nil
 	}
+	unlock, err := a.guard(prepareBase + uint32(n))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := os.MkdirAll(a.data(n), 0700); err != nil {
 		return err
 	}

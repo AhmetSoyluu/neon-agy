@@ -127,7 +127,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				e = current
 			}
 			s, hasStop := readEvent[Stop](dir, "_stop")
-			if e.ID != "" && e.ID != seenID && a.saved(e.ID) {
+			if e.ID != "" && e.ID != seenID && a.saved(e.ID) && o.lease.claim(e.ID) == nil {
 				seenID = e.ID
 				if !o.Pending || o.ID != e.ID {
 					_ = a.bookmark(Bookmark{ID: e.ID, Model: eventOptions(o, e).Model})
@@ -171,6 +171,10 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 			}
 			pending.Input = true
 			pending.Quota = true
+			if err := o.lease.claim(id); err != nil {
+				fmt.Fprintln(os.Stderr, "\n  Neon •", err)
+				continue
+			}
 			if err := a.bookmark(Bookmark{ID: id, Model: pending.Model, Pending: true}); err != nil {
 				fmt.Fprintln(os.Stderr, "\n  Neon • Devam bilgisi kaydedilemedi.", err)
 				continue

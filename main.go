@@ -97,12 +97,12 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.5.2 • Windows / Antigravity CLI")
+			fmt.Println("Neon 1.5.3 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
 	if os.Getenv("NEON_AGY_RUN") != "" {
-		return errors.New("bir Neon oturumunun içinde ikinci bir oturum başlatılamaz")
+		return errors.New("Neon içinden özyinelemeli başlatma kapalı. Ayrı bir terminalde neon çalıştırın")
 	}
 	a, err := openApp()
 	if err != nil {
@@ -111,8 +111,17 @@ func dispatch(args []string) error {
 	if len(args) > 0 && args[0] == "izin" {
 		return a.permissionCommand(args[1:])
 	}
-	if len(args) == 0 || args[0] != "durum" {
-		unlock, err := a.lock()
+	var command string
+	if len(args) > 0 {
+		command = args[0]
+	}
+	if command != "durum" {
+		acquire := a.sessionLock
+		switch command {
+		case "sec", "giris", "yenile", "kur":
+			acquire = a.lock
+		}
+		unlock, err := acquire()
 		if err != nil {
 			return err
 		}
@@ -203,7 +212,7 @@ func dispatch(args []string) error {
 const helpText = `
   NEON    /    Antigravity CLI
 
-  neon                        Etkileşimli Antigravity CLI oturumu
+  neon                        Her terminalde bağımsız bir CLI oturumu aç
   neon izin                   Terminalin kalıcı araç izni tercihini göster
   neon izin atla              Araç isteklerini tüm projelerde otomatik onayla
   neon izin normal            CLI'ın normal izin davranışına dön

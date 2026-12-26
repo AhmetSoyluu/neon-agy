@@ -72,7 +72,7 @@ func mediaWorker(args []string) error {
 	if args[0] != "oku" {
 		return errors.New("bilinmeyen medya komutu")
 	}
-	unlock, err := a.lock()
+	unlock, err := a.sessionLock()
 	if err != nil {
 		return err
 	}

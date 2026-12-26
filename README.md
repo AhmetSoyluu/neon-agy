@@ -138,11 +138,13 @@ Neon’u masaüstü kısayolundan, `neon panel` veya `neon` komutuyla yeniden a�
 
 Tercih Windows kullanıcı profilindeki `%LOCALAPPDATA%\NeonAgy\terminal-permissions.txt` dosyasında saklanır. `neon -p`, medya araçları, Antigravity App ve doğrudan `agy` komutu bu ayarı kullanmaz.
 
-CLI ekranından çıkmak için `/exit` yazın. Neon açıkken başka bir Neon çalışma oturumu başlatılamaz. Aynı konuşmayı başka bir uygulamada eşzamanlı çalıştırmayın.
+Her yeni terminalde `neon` yazarak aynı veya farklı proje klasörlerinde bağımsız konuşmalar açabilirsiniz. Neon eşzamanlı oturum sayısına sınır koymaz. Panelde **Terminali aç** seçeneği de kullanılabilir. Aynı dosyayı iki oturumda eşzamanlı düzenlemek çakışmalara yol açabilir.
+
+`neon devam` o klasörde en son kaydedilen konuşmayı açar. Belirli bir konuşma için `neon --conversation UUID` kullanın. Aynı konuşmayı iki terminalde eşzamanlı sürdürmeyin. `/exit` yalnızca bulunduğunuz terminaldeki oturumu, `neon cikis` ise tüm Neon işlerini kapatır.
 
 ### Üçüncü hesabı ekleme
 
-1. Açık Neon oturumunu `/exit` ile kapatın.
+1. Açık Neon oturumlarının her birini `/exit` ile kapatın.
 2. PowerShell’de `neon giris 3` çalıştırın ve Google’ın kendi ekranında üçüncü hesabı seçin.
 3. `neon durum` çıktısında üç ayrı hesabın bağlandığını doğrulayın.
 4. İlk açılış ekranlarının daha sonra geçişi kesmemesi için `neon sec 3` ve ardından `neon` çalıştırın. CLI sorarsa tema ve gizlilik tercihlerini seçin.

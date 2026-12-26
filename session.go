@@ -17,6 +17,7 @@ const resumeMessage = "Önceki tur kota nedeniyle kesildi. Son kullanıcı iste�
 var conversationID = regexp.MustCompile("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
 
 type Options struct {
+	lease                              *conversationLease
 	sameTrustedFolder                  bool
 	normalPermissions, skipPermissions bool
 	ID, Model, Prompt                  string
@@ -111,6 +112,11 @@ func (a *App) bookmark(b Bookmark) error {
 		return err
 	}
 	data, _ := json.Marshal(b)
+	unlock, err := a.guard(bookmarkGuard)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return atomicWrite(path, data)
 }
 
@@ -173,6 +179,11 @@ func (a *App) selectForTurn(n int) error {
 	if n == a.cfg.Active {
 		return nil
 	}
+	unlock, err := a.guard(selectionGuard)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	prev := a.cfg.Active
 	a.cfg.Active = n
 	if err := a.save(); err != nil {
@@ -185,6 +196,11 @@ func (a *App) selectForTurn(n int) error {
 
 func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account) error {
 	if err := a.restore(&o); err != nil {
+		return err
+	}
+	o.lease = &conversationLease{}
+	defer o.lease.close()
+	if err := o.lease.claim(o.ID); err != nil {
 		return err
 	}
 	if o.Model == "" {
@@ -240,6 +256,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			return result.Err
 		}
 		if o.ID != "" && a.saved(o.ID) {
+			if err := o.lease.claim(o.ID); err != nil {
+				return err
+			}
 			pending := result.Quota && (result.Input || result.Progress || o.Pending)
 			if err := a.bookmark(Bookmark{o.ID, o.Model, pending}); err != nil {
 				return err
