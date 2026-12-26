@@ -74,12 +74,14 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 	defer ticker.Stop()
 	var e Event
 	var attempt, switched time.Time
+	var reported bool
 	var seenID, checkID string
 	var check chan bool
 	var confirmed, checked, warned bool
 	var nextExit time.Time
 	var exitKeys int
 	var pending Outcome
+	var tracker turnTracker
 	for {
 		select {
 		case <-lifetime.Done():
@@ -127,6 +129,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				e = current
 			}
 			s, hasStop := readEvent[Stop](dir, "_stop")
+			tracker.observe(a, e, s, hasStop)
 			if e.ID != "" && e.ID != seenID && a.saved(e.ID) && o.lease.claim(e.ID) == nil {
 				seenID = e.ID
 				if !o.Pending || o.ID != e.ID {
@@ -140,6 +143,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 			// Wait for agy to flush its final state before requesting exit.
 			if id == "" || e.busy() || !c.quiet() || (hasStop && (!s.Idle || !s.Error || (!s.Quota && !s.Ambiguous))) || (!hasStop && e.State != "error") {
 				attempt = time.Time{}
+				reported = false
 				confirmed, checked, check = false, false, nil
 				continue
 			}
@@ -161,6 +165,10 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				}(check, eventOptions(o, e).Model)
 				continue
 			}
+			if checked && !confirmed && !reported && !s.Quota && (!hasStop || s.ID == e.ID) {
+				a.alert("error", 0)
+				reported = true
+			}
 			if !shouldSwitch(e, s, hasStop, confirmed) || !a.saved(id) {
 				continue
 			}
@@ -179,6 +187,8 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				fmt.Fprintln(os.Stderr, "\n  Neon • Devam bilgisi kaydedilemedi.", err)
 				continue
 			}
+			a.markEmpty(n, pending.Model, time.Time{})
+			a.progress("switching", pending.Model)
 			switched = time.Now()
 			nextExit = switched.Add(1800 * time.Millisecond)
 			exitKeys = 1

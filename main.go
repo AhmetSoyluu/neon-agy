@@ -97,7 +97,7 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 1.5.3 • Windows / Antigravity CLI")
+			fmt.Println("Neon 2.0.0 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -185,7 +185,22 @@ func dispatch(args []string) error {
 			return a.setup(count)
 		}
 	}
-	o, err := options(args)
+	if command == "yedekler" {
+		a.printBackups()
+		return nil
+	}
+	var o Options
+	if command == "kurtar" {
+		if len(args) != 2 {
+			return errors.New("neon kurtar UUID biçimini kullanın. Liste için neon yedekler")
+		}
+		if a.cfg.IDs == [slots]string{} {
+			return errors.New("önce bir hesap bağlayın")
+		}
+		o, err = a.recoverOptions(args[1])
+	} else {
+		o, err = options(args)
+	}
 	if err != nil {
 		return err
 	}
@@ -225,6 +240,8 @@ const helpText = `
   neon -i "İstek"             İlk mesajı gönder ve oturumu açık tut
   neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
   neon devam                  Bu klasördeki son Neon konuşmasını aç
+  neon yedekler               Yerel kota geçişi yedeklerini listele
+  neon kurtar UUID            Kaydı aynı projede, otomatik mesaj göndermeden aç
   neon --conversation UUID    Belirli bir CLI konuşmasını sürdür
   neon kulak-goz              Ses ve video inceleme komutlarını göster
   neon kulak-goz kontrol      Medya araçlarını ve Gemini erişimini denetle

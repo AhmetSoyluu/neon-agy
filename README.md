@@ -89,9 +89,25 @@ Neon, seçili dosyaya ait okuma işlemi tamamlanmamışsa veya farklı bir araç
 - **Ayarlar** bölümünde güncelleme sıklığını elle, 30 saniye, 1, 2 veya 5 dakika olarak seçebilirsiniz. Varsayılan süre bir dakikadır. Panel kapandığında periyodik sorgular durur.
 - **Son etkinlikler** son 40 hesap işlemini gösterir. **Antigravity CLI** satırından son beş proje arasından seçim yapabilir, yeni bir terminal açabilir veya kayıtlı konuşmaya dönebilirsiniz.
 
+## Oturum merkezi ve yük dağıtımı
+
+`neon panel` içindeki **Oturumlar** düğmesi canlı listeye götürür. Her satırda proje, oturum kimliğinin ilk altı karakteri, kullanılan hesap, model, başlangıç saati ve CLI’ın son bildirdiği durum görünür. Liste yaklaşık üç saniyede bir yerel kayıttan yenilenir. Hazır bekleyen terminaller de açık oturum sayılır. Terminal beklenmedik biçimde kapanırsa Windows oturuma ait tanıtıcıyı bırakır ve liste bir sonraki kontrolde temizlenir.
+
+**Oturumları hesaplara dengeli dağıt** varsayılan olarak açıktır. Otomatik geçiş açıkken Neon en az açık oturuma sahip uygun hesabı seçer. Eşitlikte seçili hesaptan başlayan döngüsel sıra kullanılır. Hesap kontrolü sürerken de yer ayrılır. Bu yüzden üç uygun hesabınız varsa aynı anda açtığınız ilk üç terminal ayrı hesaplara dağılabilir. Dağıtımı kapatırsanız oturumlar seçili hesaptan başlar. Otomatik geçişi kapatmak, tüm işleri yalnızca seçili hesaba sınırlar.
+
+**Windows bildirimleri** görev bitişi, hesap geçişi ve hata olaylarında kısa oturum kimliğini gösterir. Bildirimler açık Neon simgesini kullanır. Windows bildirim ayarları ve Rahatsız Etmeyin modu gösterimi etkileyebilir. Ayarlardan bildirimleri kapatabilirsiniz.
+
+## Kota geçişi yedekleri
+
+Kota yüzünden yarım kalan bir konuşmayı başka hesaba devretmeden önce Neon, CLI kapandığında diskte bulunan konuşma kaydını, modeli ve proje yolunu yedeklemeyi dener. Görev ve kalan adımlar, CLI’ın konuşmaya kaydettiği kadarıyla korunur. Git varsa o andaki çalışma ağacından en fazla 64 değişen yol eklenir. Bu liste başka oturumların değişikliklerini de içerebilir. Kaynak dosyaların kendileri, ayrı ekler ve kaydedilmemiş işlemler geri yüklenmez.
+
+- **Oturumlar → Yedekler → Aç** ile veya ilgili proje klasöründe `neon yedekler` ardından `neon kurtar UUID` ile açın. Mevcut konuşma korunur. Kayıt eksikse yedek doğrulanır ve geri konur. Kurtarma normal araç izinleriyle açılır ve kendiliğinden mesaj göndermez.
+- Yedekler yalnızca yerel Windows kullanıcı hesabına bağlı DPAPI korumasıyla `%LOCALAPPDATA%\NeonAgy\recovery` altında saklanır. En son 12 ayrı konuşma tutulur. Yeni yedekleri ayarlardan kapatabilirsiniz. Bu işlem önceki yedekleri silmez.
+- 32 MiB üstündeki, yazılmakta olan veya kapanmamış veritabanı günlüğü bulunan kayıtlar için ek kopya atlanır. Neon bunu terminalde bildirir ve CLI'ın kendi geçerli kaydıyla devam etmeyi dener. Bu özellik tüm diskin ya da projenin yedeğini tutmaz.
+
 ## Saatin yanındaki Neon simgesi
 
-`neon` ile çalışma oturumu başlattığınızda veya paneli açtığınızda bir bildirim simgesi eklenir. Windows simgeyi **^** menüsüne yerleştirebilir. Üzerine gelince etkin hesap numarasını, bağlı hesap sayısını ve otomatik geçiş durumunu görürsünüz. E-posta adresi ve proje yolu bu bilgiye dahil edilmez.
+`neon` ile çalışma oturumu başlattığınızda veya paneli açtığınızda bir bildirim simgesi eklenir. Windows simgeyi **^** menüsüne yerleştirebilir. Üzerine gelince açık oturum sayısını ve başlangıç hesabını, beklemede ise bağlı hesap sayısını ve otomatik geçiş durumunu görürsünüz. E-posta adresi ve proje yolu bu bilgiye dahil edilmez.
 
 | Simgenin köşesindeki nokta | Anlamı |
 |---|---|
@@ -154,7 +170,7 @@ Aynı Gmail adresinin noktalı veya `+` takılı biçimleri ayrı hesap olarak k
 
 ## Geçiş nasıl çalışır?
 
-Neon her çalıştırmada son seçilen hesabın kimliğini `agy login --status`, o model grubunun kalan hakkını `agy usage --json` ile kontrol eder. Beş saatlik veya haftalık sınır dolmuşsa sıradaki bağlı hesaba geçer. Sıra 1 → 2 → 3 → 1 biçimindedir. Uzun bir oturum sırasında yenilenme zamanı gelen hesap tekrar kontrol edilebilir.
+Neon her çalıştırmada aday hesabın kimliğini `agy login --status`, o model grubunun kalan hakkını `agy usage --json` ile kontrol eder. Beş saatlik veya haftalık sınır dolmuşsa bu hesap ve model grubu için yenilenme zamanı diğer oturumlarla paylaşılır. Zaman bilinmiyorsa kısa bir bekleme uygulanır. Yeni işler uygun hesaba yönelir. Devam eden araçlar zorla kesilmez. Her çalışan terminal kendi kota hatasını aldığında kendi konuşmasını taşır. Dağıtım kapalıysa otomatik geçiş sırası 1 → 2 → 3 → 1 şeklindedir.
 
 Görev sırasında kota hatası oluşursa Neon, CLI’ın konuşma kimliğini kaydeder. Etkileşimli ekranda çalışan araçların ve arka plan işlerinin bitmesini gözetir. İlk CLI’ı `/exit` ile kapatır. Sonraki hesapta aynı klasör, konuşma ve seçili modelle CLI’ı yeniden açar. Son kullanıcı isteğini kontrol ederek sürdürmesini, tamamlanmış işleri yinelememesini ve belirsiz dış işlemler için onay istemesini söyler. Bir proje için verdiğiniz klasör onayı yalnızca aynı klasördeki otomatik geçişte o oturum boyunca taşınır.
 
@@ -169,6 +185,7 @@ Görev sırasında kota hatası oluşursa Neon, CLI’ın konuşma kimliğini ka
 Bu araç tek kişinin kendi Google hesapları ve yerel Antigravity CLI için tasarlandı. Arka planda bir Windows hizmeti kurmaz. Panel yerel WebView2 içinde açılır. Neon bir web sunucusu çalıştırmaz ve başka uygulamalara model erişimi sağlamaz.
 
 - Birinci hesap mevcut Windows Antigravity oturumunu kullanır. İkinci ve üçüncü hesap için yalnızca başlatılan CLI işleminde ayrı `USERPROFILE` ve `HOME` ile `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` kullanılır. Ek hesapların oturum dosyalarını Antigravity, `%LOCALAPPDATA%\NeonAgy\profiles` altında yönetir. Bu dizini paylaşmayın, Git’e eklemeyin veya ortak yedeklere koymayın. CLI’dan açılan bazı araçlar da bu farklı ana dizini görebilir.
+- `hub.json` açık proje yollarını, hesap yuvalarını, oturum durumlarını, geçici bildirim sırasını ve model grubu başına kota zamanlarını tutar. Bu dosyaya istem, çıktı, erişim anahtarı veya hata metni yazılmaz. Şifreli konuşma yedekleri hassas içerik taşıyabilir. Neon veri klasörünü paylaşmayın.
 - Neon oturum açma işlemini Antigravity CLI’a bırakır. Hesap eşleştirmesi için e-posta özetleri, takma adlar, seçili hesap ve proje başına konuşma kimliği, model ve devam durumu saklar. Panel tercihleri ile son proje yolları `panel.json`, hesap olaylarının zamanı, türü ve yuva numaraları `activity.json` içinde yerel olarak saklanır. CLI kendi geçmişini ve günlüklerini yönetir.
 - CLI’ın `conversations`, `brain` ve `media_cas` dizinleri ile Antigravity’nin genel `plugins`, `skills` ve `rules` dizinleri NTFS bağlantılarıyla aynı yerel kayda işaret eder; `mcp_config.json`, `skills.json` ve `plugins.json` dosyaları birinci profilden diğer profillere eşitlenir. Konuşma geçmişi, ekler, MCP sunucuları ve beceriler bu Windows kullanıcısının profillerinde ortaktır. Devam edilen konuşmanın bağlamı sonraki Google hesabıyla işlenir. Bir profilde silinen konuşma diğerlerinde de silinebilir. Kimlik doğrulama, `hooks.json`, `config.json`, kota önbelleği ve günlükler ayrı kalır.
 - Etkileşimli mod, CLI’ın geçici durum satırını ve `Stop` bildirimini kullanır. Özel bir `hooks.json` dosyası varsa üzerine yazılmaz. Bu durumda geçiş, hata durumu ve sıfır kotanın birlikte doğrulanabilmesine bağlıdır. Aksi halde Neon kendi geçici kancasını oluşturur ve normal çıkışta kaldırır.
@@ -191,6 +208,8 @@ npm test --prefix panel
 ```
 
 Medya işlemcisinin çevrimdışı testlerini `python -B -m unittest discover -s extras/kulak-goz` ile çalıştırın. Olağan testler Google oturumlarına erişmez. Canlı terminal testleri ayrı bir deneme konuşması, açıkça seçilen ortam değişkenleri ve gerçek hesaplar gerektirir. `NEON_LIVE_MEDIA=1` ile çalıştırılan `TestLiveMediaRelay` üç hesaba yerel olarak üretilen kısa bir video gönderir. Normal medya çağrıları kota kullanır. Geçiş için ilk iki başarılı okumanın ardından kota hatası benzetilir.
+
+Kurulu sürümün paralel açılışını sınamak için boşta olan bir sistemde `NEON_LIVE_PARALLEL=1` ile `go test -run '^TestLiveParallelStartup$' -count=1 -timeout 120s .` çalıştırabilirsiniz. Üç ayrı terminal açar, kimlik ve kota durumunu okur, model isteği göndermeden kendi terminallerini kapatır. İzleyici açık ve boşta iken `NEON_TRAY_TEST=1` ile `go test -tags desktop -run '^Test(ShellNotification|TrayShellIntegration)$' -count=1 .` Windows bildirimini ve simge durumunu sınar. Derlemeden önce bu değişkenleri kaldırın.
 
 [Simge ve üretim istemi](panel/LOGO.md) · [Üçüncü taraf bildirimleri](THIRD_PARTY_NOTICES.txt)
 

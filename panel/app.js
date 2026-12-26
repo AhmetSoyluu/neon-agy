@@ -201,9 +201,13 @@
     const initials = (s.Address?.slice(0, 2) || '0' + n).toUpperCase();
     const nick = esc(name(n)),
       email = esc(s.Address ? address(n) : s.Problem || 'Kontrol ediliyor…');
-    const marker = active
-      ? '<span class="tag">' + (s.Problem && !s.Ready ? 'Seçili' : 'Aktif') + '</span>'
-      : '';
+    const until = state.Empty?.[n - 1]?.[group === 'Gemini' ? 0 : 1];
+    const marker =
+      until > Date.now()
+        ? '<span class="tag cooling" title="Tekrar kontrol ' + esc(stamp(until)) + '">Beklemede</span>'
+        : active
+          ? '<span class="tag">Seçili</span>'
+          : '';
     const q = quota(n);
     return `<article class="account ${active ? 'chosen' : ''}">
    <div class="accountHead">
@@ -228,7 +232,9 @@
         ? 'Yalnızca seçilen hesap kullanılır.'
         : count() < 2
           ? 'Geçiş için iki bağlı hesap gerekir.'
-          : 'Kota dolduğunda sıradaki uygun hesaba geçilir.';
+          : state.Prefs.NoBalance
+            ? 'Kota dolunca sıradaki uygun hesaba geçilir.'
+            : 'Yeni oturumlar en az kullanılan uygun hesaba atanır.';
     $('flow').innerHTML = order
       .concat(vacant)
       .map((n, i) => {
@@ -259,6 +265,66 @@
     $('tray').classList.toggle('online', Boolean(state.Tray));
     $('tray').title = 'Neon · Bildirim alanı ayarları';
   }
+  const phaseLabel = {
+    checking: 'Kota kontrolü',
+    opening: 'Açılıyor',
+    working: 'Çalışıyor',
+    tool: 'Araç kullanıyor',
+    review: 'Onay bekliyor',
+    auth: 'Giriş bekliyor',
+    idle: 'Hazır',
+    error: 'Hata',
+    switching: 'Hesap değişiyor',
+  };
+  const projectTitle = (path) => path?.split(/[\\/]/).filter(Boolean).pop() || path || 'Proje';
+  function drawSessions() {
+    const all = state.Sessions || [];
+    $('liveCount').textContent = all.length ? all.length + ' oturum' : 'Oturumlar';
+    const rows = all
+      .map((job) => {
+        const title = job.Kind === 'media' ? 'Kulak ve Göz' : projectTitle(job.Project);
+        const type = job.Kind === 'print' ? 'Tek tur' : job.Kind === 'media' ? 'Medya' : 'Terminal';
+        const tone =
+          job.Phase === 'error'
+            ? 'dangerText'
+            : ['checking', 'review', 'switching', 'auth'].includes(job.Phase)
+              ? 'pendingText'
+              : job.Phase === 'idle'
+                ? 'quietText'
+                : '';
+        return `<div class="job">
+        <i>${icon(job.Kind === 'media' ? 'layers' : 'terminal')}</i>
+        <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${type} · ${esc(job.Key.slice(0, 6))}</small></div>
+        <div><strong>${job.Slot ? esc(name(job.Slot)) : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
+        <span class="jobState ${tone}">${esc(phaseLabel[job.Phase] || 'Bağlı')}</span>
+        <time title="Başlangıç">${esc(new Date(job.Started).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }))}</time>
+      </div>`;
+      })
+      .join('');
+    $('sessions').innerHTML = `<div class="sessionTop">
+      <h3>Oturumlar <span>${all.length}</span></h3>
+      <span class="policy">${!state.Auto ? 'Tek hesap' : state.Prefs.NoBalance ? 'Sırayla geçiş' : 'Dengeli dağıtım'}</span>
+      <button data-cmd="backups" class="outlined">${icon('shield')}Yedekler · ${state.Backups?.length || 0}</button>
+    </div>${state.HubError ? '<p class="sessionsEmpty">Oturum bilgileri okunamadı.</p>' : rows || '<p class="sessionsEmpty">Açık oturum yok. Yeni terminaller burada görünür.</p>'}`;
+  }
+  function backups() {
+    const entries = state.Backups || [];
+    const list = entries
+      .map(
+        (x) => `<div class="recoveryRow">
+      <div title="${esc(x.Project)}"><strong>${esc(projectTitle(x.Project))} · ${esc(x.ID.slice(0, 8))}</strong>
+      <p>${esc(stamp(x.When))} · ${esc(x.Model || 'Varsayılan model')} · ${esc(x.Changes)} dosya</p></div>
+      <button data-cmd="recover" data-id="${esc(x.ID)}" class="outlined"${disabled(locked || state.Editing || !count())}>Aç</button>
+    </div>`,
+      )
+      .join('');
+    modal(
+      'Kota geçişi yedekleri',
+      '<p>Son 12 konuşma yedeği bu Windows hesabıyla şifrelenir. Konuşma duruyorsa mevcut kayıt açılır. Eksikse yedekten geri yüklenir.</p>' +
+        (list || '<div class="emptyLog">Henüz yedek yok.</div>') +
+        '<p class="hint">Dosya değişiklikleri geri alınmaz. Açılan terminal otomatik mesaj göndermez ve normal araç izinlerini kullanır.</p>',
+    );
+  }
   function draw() {
     const cmd = document.activeElement?.dataset?.cmd,
       slot = document.activeElement?.dataset?.slot;
@@ -280,6 +346,7 @@
     $('refresh').classList.toggle('loading', fetching);
     drawSwitch();
     drawTerminal();
+    drawSessions();
     updateTime();
     if (cmd && !$('dialog').open && $('menu').hidden && document.activeElement === document.body) {
       document
@@ -325,11 +392,11 @@
     }
   }
   async function check() {
-    if (locked || fetching) return;
+    if (locked) return;
     const before = revision;
     try {
       const s = await rpc('state');
-      if (before !== revision) return;
+      if (before !== revision || locked) return;
       if (JSON.stringify(s) !== JSON.stringify(state)) {
         const changed =
           JSON.stringify(state.Bound) !== JSON.stringify(s.Bound) ||
@@ -441,12 +508,22 @@
    .join('')}</select></div>
  <label class="row optLabel">E-posta adreslerini göster<input id="showMail" type="checkbox" ${state.Prefs.Reveal ? 'checked' : ''}></label>
  <label class="row optLabel"><span>Bildirim alanında Neon simgesi</span><input id="showTray" type="checkbox" ${state.Tray ? 'checked' : ''}></label>
- <p class="hint">Tüm Neon işlemlerini durdurmak için simgeye sağ tıkla ve “Neon’dan çık” seçeneğini kullan. Neon’u yeniden açınca izleyici de başlar.</p>
+ <label class="row optLabel">Oturumları hesaplara dengeli dağıt<input id="balance" type="checkbox" ${!state.Prefs.NoBalance ? 'checked' : ''}></label>
+ <label class="row optLabel">Kota geçişlerinde şifreli yedek al<input id="backup" type="checkbox" ${!state.Prefs.NoBackup ? 'checked' : ''}></label>
+ <label class="row optLabel">Windows bildirimleri<input id="alerts" type="checkbox" ${!state.Prefs.Muted ? 'checked' : ''}></label>
+ <p class="hint">Bildirimler için Neon simgesi açık olmalı. Dengeli dağıtım otomatik geçiş açıkken çalışır.</p>
+
  <div class="row"><div><strong>AI kredileri</strong><p>Neon oturumlarında ek harcama kapalı başlar.</p></div>${icon('shield')}</div>
- <p class="hint">Terminal için <strong>neon</strong>, bu panel için <strong>neon panel</strong> yazabilirsin. Kotalar yalnızca panel açıkken izlenir.</p>`,
+ `,
       'Kaydet',
       async () => {
-        const params = { Seconds: Number($('frequency').value), Value: $('showMail').checked };
+        const params = {
+          Seconds: Number($('frequency').value),
+          Value: $('showMail').checked,
+          NoBalance: !$('balance').checked,
+          NoBackup: !$('backup').checked,
+          Muted: !$('alerts').checked,
+        };
         const tray = $('showTray').checked;
         closeDialog();
         if (!(await change('prefs', params, 'Ayarlar kaydedildi.'))) return;
@@ -564,6 +641,17 @@
     switch (cmd) {
       case 'refresh':
         refresh();
+        break;
+      case 'sessions':
+        $('sessions').focus({ preventScroll: true });
+        $('sessions').scrollIntoView({ block: 'start' });
+        break;
+      case 'backups':
+        backups();
+        break;
+      case 'recover':
+        closeDialog();
+        change('recover', { Text: b.dataset.id }, 'Konuşma açılıyor…');
         break;
       case 'history':
         history();

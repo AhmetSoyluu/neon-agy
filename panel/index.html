@@ -12,6 +12,7 @@
  <div class="wrap nav">
   <div class="identity"><img alt="" src="data:image/png;base64,__LOGO__"><b>Neon</b><span>Hesap Merkezi</span></div>
   <div class="tools">
+   <button class="outlined" data-cmd="sessions" id="sessionJump"><i data-icon="terminal"></i><span id="liveCount">Oturumlar</span></button>
    <span id="last" aria-live="polite">Hesaplara bağlanılıyor</span>
    <button id="refresh" class="square" title="Kotaları yenile (Ctrl+R)" aria-label="Kotaları yenile" data-icon="refresh" data-cmd="refresh"></button>
    <i class="divider"></i>
@@ -46,6 +47,7 @@
  </div>
  <div id="accounts"></div>
  <section id="terminal" class="surface"></section>
+ <section id="sessions" tabindex="-1" class="surface" aria-label="Oturum merkezi"></section>
  <div id="below"><span id="status"></span><button id="tray" data-cmd="settings" aria-label="Bildirim alanı ayarları"></button></div>
 </main>
 <div id="menu" role="menu" hidden></div>

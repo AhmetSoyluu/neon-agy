@@ -24,6 +24,7 @@ const slots = 3
 type App struct {
 	root, user, cli, self, cwd string
 	cfg                        Config
+	job                        LiveSession
 }
 
 type Config struct {

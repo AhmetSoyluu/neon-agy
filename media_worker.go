@@ -172,29 +172,33 @@ func (r mediaRequest) stage() (string, error) {
 // read-only task. No conversation bookmark, resume prompt or partial answer
 // is reused when a quota failure moves the segment to a different account.
 func (a *App) mediaPool(model string, inspect func(int, string) Account, run func(int) (mediaReply, Outcome)) (mediaReply, error) {
+	done, err := a.startJob("media", model)
+	if err != nil {
+		return mediaReply{}, err
+	}
+	defer done()
+	previous := 0
 	pool := a.accountPool()
 	quotaSeen := false
 	for attempts := 0; attempts < slots; attempts++ {
-		n, err := pool.next(func(n int) Account {
-			ac := inspect(n, model)
-			if hit, _ := ac.q.exhausted(); hit {
-				quotaSeen = true
-			}
-			return ac
-		})
+		n, err := a.nextSlot(&pool, model, inspect)
+		quotaSeen = quotaSeen || pool.sharedEmpty
 		if err != nil {
 			return mediaReply{Exhausted: quotaSeen}, err
 		}
-		if err = a.selectForTurn(n); err != nil {
+		if err = a.activate(n, previous, &pool); err != nil {
 			return mediaReply{}, err
 		}
 		fmt.Fprintf(os.Stderr, "Neon • Kulak ve Göz • Hesap %d/3\n", n)
+		previous = n
+		a.progress("working", model)
 		reply, result := run(n)
 		if result.Err != nil {
 			return mediaReply{Slot: n}, result.Err
 		}
 		if result.Quota {
 			quotaSeen = true
+			a.markEmpty(n, model, time.Time{})
 			a.record("empty", n, 0)
 			continue
 		}

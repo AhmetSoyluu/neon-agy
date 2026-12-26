@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -236,11 +235,12 @@ func quotaError(message string, confirmed bool) bool {
 }
 
 type Pool struct {
-	start, only int
-	used        [slots]bool
-	known       [slots]bool
-	reset       [slots]time.Time
-	earliest    time.Time
+	start, only           int
+	sharedEmpty, balanced bool
+	used                  [slots]bool
+	known                 [slots]bool
+	reset                 [slots]time.Time
+	earliest              time.Time
 }
 
 // A terminal can stay open longer than a quota window. Recheck older
@@ -256,44 +256,12 @@ func (p *Pool) remember(n int, until time.Time) {
 	}
 }
 
-func (p *Pool) next(read func(int) Account) (int, error) {
-	p.earliest = time.Time{}
-	for i := 0; i < slots; i++ {
-		n := 1 + (p.start-1+i)%slots
-		if p.only != 0 && n != p.only {
-			continue
-		}
-		if p.used[n-1] && time.Now().Before(p.reset[n-1]) {
-			if p.known[n-1] {
-				p.note(p.reset[n-1])
-			}
-			continue
-		}
-		p.remember(n, time.Time{})
-		info := read(n)
-		if info.err != nil {
-			fmt.Fprintf(os.Stderr, "  Hesap %d atlandı • %s\n", n, info.err)
-			continue
-		}
-		if hit, t := info.q.exhausted(); hit {
-			p.remember(n, t)
-			if p.known[n-1] {
-				p.note(t)
-			}
-			fmt.Fprintf(os.Stderr, "  Hesap %d dolu • %s\n", n, until(t))
-			continue
-		}
-		if info.usageErr != nil {
-			fmt.Fprintf(os.Stderr, "  Hesap %d kota bilgisi alınamadı. CLI yanıtı kontrol edilecek.\n", n)
-		}
-		p.start = n%slots + 1
-		return n, nil
-	}
+func (p *Pool) unavailable() error {
 	message := "bu tur için kullanılabilir hesap kalmadı"
 	if !p.earliest.IsZero() {
 		message += ". En erken bilinen yenilenme " + until(p.earliest)
 	}
-	return 0, errors.New(message)
+	return errors.New(message)
 }
 func (p *Pool) note(t time.Time) {
 	if !t.IsZero() && (p.earliest.IsZero() || t.Before(p.earliest)) {

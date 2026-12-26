@@ -1,0 +1,344 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	hubGuard     = hookUserBase + slots + 1
+	archiveGuard = hubGuard + 1
+)
+
+type LiveSession struct {
+	Key, Project, Kind, Model, Phase string
+	Slot                             int
+	Started                          int64
+}
+
+type notice struct {
+	Kind, Key      string
+	Slot, Previous int
+	When           int64
+}
+type hubState struct {
+	Sessions  map[string]LiveSession
+	Empty     map[string]int64
+	Estimated map[string]bool
+	Notices   []notice
+}
+
+func liveName(key string) *uint16 { return winText("Local\\Neon.Agy.Run." + key) }
+
+func stillRunning(key string) bool {
+	if len(key) != 32 {
+		return false
+	}
+	h, e := windows.OpenMutex(windows.SYNCHRONIZE, false, liveName(key))
+	if e != nil {
+		return !errors.Is(e, windows.ERROR_FILE_NOT_FOUND)
+	}
+	windows.CloseHandle(h)
+	return true
+}
+
+// One short transaction for the shared schedule. Owner handles disappear
+// even after a hard exit. Never wait for agy, Git or the network here.
+func (a *App) hub(fn func(*hubState) bool) error {
+	unlock, err := a.guard(hubGuard)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := filepath.Join(a.root, "hub.json")
+	var s hubState
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dirty := false
+	if err == nil && json.Unmarshal(data, &s) != nil {
+		// Only ephemeral information. Rebuild instead of blocking the CLI.
+		s = hubState{}
+		dirty = true
+	}
+	if s.Sessions == nil {
+		s.Sessions = map[string]LiveSession{}
+	}
+	if s.Estimated == nil {
+		s.Estimated = map[string]bool{}
+	}
+	if s.Empty == nil {
+		s.Empty = map[string]int64{}
+	}
+	for key := range s.Sessions {
+		if !stillRunning(key) {
+			delete(s.Sessions, key)
+			dirty = true
+		}
+	}
+	now := time.Now().UnixMilli()
+	for k, until := range s.Empty {
+		if until <= now {
+			delete(s.Empty, k)
+			delete(s.Estimated, k)
+			dirty = true
+		}
+	}
+	if !fn(&s) && !dirty {
+		return nil
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(path, b)
+}
+
+func (a *App) startJob(kind, model string) (func(), error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	key := hex.EncodeToString(id[:])
+	h, err := windows.CreateMutex(nil, false, liveName(key))
+	if err != nil {
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
+		return nil, err
+	}
+	a.job = LiveSession{Key: key, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
+	if err = a.hub(func(s *hubState) bool { s.Sessions[key] = a.job; return true }); err != nil {
+		windows.CloseHandle(h)
+		a.job = LiveSession{}
+		return nil, err
+	}
+	return func() {
+		_ = a.hub(func(s *hubState) bool { delete(s.Sessions, key); return true })
+		windows.CloseHandle(h)
+		a.job = LiveSession{}
+	}, nil
+}
+
+func (a *App) progress(phase, model string) {
+	if a.job.Key == "" {
+		return
+	}
+	if model == "" {
+		model = a.job.Model
+	}
+	if a.job.Phase == phase && a.job.Model == model {
+		return
+	}
+	a.job.Phase, a.job.Model = phase, model
+	_ = a.hub(func(s *hubState) bool { s.Sessions[a.job.Key] = a.job; return true })
+}
+
+func (a *App) alert(kind string, previous int) {
+	if a.job.Key == "" || lifetime.Err() != nil || a.preferences().Muted {
+		return
+	}
+	n := notice{Kind: kind, Key: a.job.Key[:6], Slot: a.job.Slot, Previous: previous, When: time.Now().UnixMilli()}
+	_ = a.hub(func(s *hubState) bool {
+		s.Notices = append(s.Notices, n)
+		if len(s.Notices) > 32 {
+			s.Notices = s.Notices[len(s.Notices)-32:]
+		}
+		return true
+	})
+}
+
+func (a *App) takeNotice() (notice, bool) {
+	var out notice
+	_ = a.hub(func(s *hubState) bool {
+		if len(s.Notices) == 0 {
+			return false
+		}
+		if a.preferences().Muted {
+			s.Notices = nil
+			return true
+		}
+		for len(s.Notices) > 0 {
+			n := s.Notices[0]
+			s.Notices = s.Notices[1:]
+			if age := time.Since(time.UnixMilli(n.When)); age >= 0 && age < 2*time.Minute {
+				out = n
+				break
+			}
+		}
+		return true
+	})
+	return out, out.Kind != ""
+}
+
+func (a *App) quotaKey(n int, model string) string {
+	if n < 1 || n > slots || a.cfg.IDs[n-1] == "" {
+		return ""
+	}
+	return a.cfg.IDs[n-1] + "/" + group(model)
+}
+
+func (a *App) markEmpty(n int, model string, reset time.Time) {
+	key := a.quotaKey(n, model)
+	if key == "" {
+		return
+	}
+	// A CLI quota error can precede the usage endpoint. A missing time
+	// warrants a short cooldown, never an invented five-hour outage.
+	estimated := !reset.After(time.Now())
+	if estimated {
+		reset = time.Now().Add(90 * time.Second)
+	}
+	_ = a.hub(func(s *hubState) bool {
+		if s.Empty[key] != 0 && (estimated || (!s.Estimated[key] && s.Empty[key] >= reset.UnixMilli())) {
+			return false
+		}
+		s.Empty[key] = reset.UnixMilli()
+		s.Estimated[key] = estimated
+		return true
+	})
+}
+
+func (a *App) liveView() (list []LiveSession, empty [slots][2]int64, err error) {
+	err = a.hub(func(s *hubState) bool {
+		for _, job := range s.Sessions {
+			list = append(list, job)
+		}
+		for i := range empty {
+			empty[i] = [2]int64{s.Empty[a.quotaKey(i+1, "gemini")], s.Empty[a.quotaKey(i+1, "claude")]}
+		}
+		return false
+	})
+	slices.SortFunc(list, func(x, y LiveSession) int {
+		if x.Started != y.Started {
+			return int(x.Started - y.Started)
+		}
+		return strings.Compare(x.Key, y.Key)
+	})
+	return
+}
+
+// Reserve before slow identity and quota checks so simultaneous launches
+// see one another. Ties follow the user's configured circular order.
+func (a *App) reserve(p *Pool, model string) (int, error) {
+	balance := p.only == 0 && !a.preferences().NoBalance
+	best, first := 0, 0
+	err := a.hub(func(s *hubState) bool {
+		var load [slots + 1]int
+		for key, j := range s.Sessions {
+			if key != a.job.Key && j.Slot > 0 && j.Slot <= slots {
+				load[j.Slot]++
+			}
+		}
+		now := time.Now()
+		for i := 0; i < slots; i++ {
+			n := 1 + (p.start-1+i)%slots
+			if p.only != 0 && n != p.only {
+				continue
+			}
+			if p.used[n-1] && now.Before(p.reset[n-1]) {
+				if p.known[n-1] {
+					p.note(p.reset[n-1])
+				}
+				continue
+			}
+			k := a.quotaKey(n, model)
+			if k == "" && a.cfg.IDs != [slots]string{} {
+				continue
+			}
+			if deadline := s.Empty[k]; deadline > now.UnixMilli() {
+				p.note(time.UnixMilli(deadline))
+				p.sharedEmpty = true
+				continue
+			}
+			if first == 0 {
+				first = n
+			}
+			if best == 0 || (balance && load[n] < load[best]) {
+				best = n
+			}
+		}
+		if best == 0 {
+			return false
+		}
+		p.balanced = first != best
+		a.job.Slot, a.job.Model, a.job.Phase = best, model, "checking"
+		s.Sessions[a.job.Key] = a.job
+		return true
+	})
+	return best, err
+}
+
+func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account) (int, error) {
+	p.earliest = time.Time{}
+	for range slots {
+		n, err := a.reserve(p, model)
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			break
+		}
+		p.remember(n, time.Time{})
+		info := inspect(n, model)
+		if info.err != nil {
+			fmt.Fprintf(os.Stderr, "  Hesap %d atlandı • %s\n", n, info.err)
+			continue
+		}
+		if hit, t := info.q.exhausted(); hit {
+			p.sharedEmpty = true
+			p.remember(n, t)
+			a.markEmpty(n, model, t)
+			if p.known[n-1] {
+				p.note(t)
+			}
+			continue
+		}
+		// Another terminal may have exhausted this account during inspection.
+		blocked := false
+		err = a.hub(func(s *hubState) bool {
+			if until := s.Empty[a.quotaKey(n, model)]; until > time.Now().UnixMilli() {
+				p.note(time.UnixMilli(until))
+				blocked = true
+			}
+			return false
+		})
+		if err != nil {
+			return 0, err
+		}
+		if blocked {
+			p.sharedEmpty = true
+			continue
+		}
+		if info.usageErr != nil {
+			fmt.Fprintf(os.Stderr, "  Hesap %d kota bilgisi alınamadı. CLI yanıtı kontrol edilecek.\n", n)
+		}
+		p.start = n%slots + 1
+		return n, nil
+	}
+	return 0, p.unavailable()
+}
+
+func (a *App) activate(n, previous int, p *Pool) error {
+	// A balancing decision must not silently change the preferred account.
+	if previous == 0 && p.balanced {
+		a.cfg.Active = n
+	} else if err := a.selectForTurn(n); err != nil {
+		return err
+	}
+	if previous != 0 && previous != n {
+		a.alert("switched", previous)
+	}
+	return nil
+}

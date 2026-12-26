@@ -46,7 +46,10 @@ async function panel(t, options = {}) {
     let data = state;
     if (Action === 'refresh') data = { State: state, Cards: cards, Time: Date.now() };
     if (Action === 'rename') state.Names[i] = Text;
-    if (Action === 'prefs') Object.assign(state.Prefs, { Refresh: Seconds, Reveal: Value });
+    if (Action === 'prefs') {
+      Object.assign(state.Prefs, { Refresh: Seconds, Reveal: Value });
+      for (const name of ['NoBalance', 'NoBackup', 'Muted']) if (name in r) state.Prefs[name] = r[name];
+    }
     if (Action === 'auto') state.Auto = Value;
     if (Action === 'tray') state.Tray = Value;
     if (Action === 'select') state.Active = Slot;
@@ -144,15 +147,71 @@ test('third account, sign-in choice, manual switch and preferences', async (t) =
   assert.equal(state.Prefs.Refresh, 0);
 });
 
-test('busy sessions disable account changes and launching but keep quota view', async (t) => {
+test('busy sessions disable account changes but allow parallel launches and quota view', async (t) => {
   const { get, click, calls } = await panel(t, { state: { Busy: true } });
-  for (const sel of ['#auto', '#add', '.useNow', '.empty', '[data-cmd="launch"]']) {
+  assert.equal(get('[data-cmd="launch"]').disabled, false);
+  for (const sel of ['#auto', '#add', '.useNow', '.empty']) {
     assert.equal(get(sel).disabled, true, sel);
   }
   await click('.more');
   assert.ok(get('[data-cmd="remove"]').disabled);
   await click('#refresh');
   assert.equal(calls.filter((r) => r.Action === 'refresh').length, 2);
+});
+
+test('live sessions are escaped, updated, and removed without a new quota query', async (t) => {
+  const sample = {
+    Key: 'aaa111a',
+    Project: 'C:\\x\\<img src=x>',
+    Phase: 'tool',
+    Kind: 'terminal',
+    Slot: 2,
+    Model: '<em>Gemini</em>',
+    Started: Date.now(),
+  };
+  const { get, win, state, calls } = await panel(t, {
+    state: { Busy: true, Sessions: [sample, { ...sample, Key: 'ddd444', Phase: 'review', Slot: 1 }] },
+  });
+  assert.equal(get('#sessions h3 span').textContent, '2');
+  assert.ok(get('#sessions').textContent.includes('Araç kullanıyor'));
+  assert.ok(get('#sessions').textContent.includes('Onay bekliyor'));
+  assert.ok(get('#sessions').textContent.includes('Hesap 2'));
+  assert.equal(get('.job img, .job em'), null);
+  state.Sessions = [];
+  win.dispatchEvent(new win.Event('focus'));
+  await turn();
+  assert.ok(get('.sessionsEmpty'));
+  assert.equal(calls.at(-1).Action, 'state');
+  const editing = await panel(t, { state: { Editing: true, Busy: true } });
+  assert.ok(editing.get('[data-cmd="launch"]').disabled);
+});
+
+test('switching quota groups, preferences and opening a backup', async (t) => {
+  const ID = '11111111-bbbb-4aaa-8eee-111111111111';
+  const { get, click, calls, state } = await panel(t, {
+    state: {
+      Empty: [[Date.now() + 60000, 0]],
+      Backups: [{ ID, Project: 'C:\\x\\<b>test', Model: 'x', When: Date.now(), Changes: 2 }],
+    },
+  });
+  assert.ok(get('.tag.cooling'));
+  await click('[data-cmd="other"]');
+  assert.equal(get('.tag.cooling'), null);
+  await click('[data-cmd="settings"]');
+  for (const id of ['#balance', '#backup', '#alerts']) {
+    assert.ok(get(id).checked);
+    get(id).checked = false;
+  }
+  await click('[data-cmd="confirm"]');
+  assert.ok(state.Prefs.NoBalance && state.Prefs.NoBackup && state.Prefs.Muted);
+  await click('#eye');
+  assert.ok(state.Prefs.NoBalance && state.Prefs.NoBackup && state.Prefs.Muted);
+  await click('[data-cmd="backups"]');
+  assert.equal(get('.recoveryRow b'), null);
+  await click('[data-cmd="recover"]');
+  assert.equal(calls.at(-1).Action, 'recover');
+  assert.equal(calls.at(-1).Text, ID);
+  assert.deepEqual(Object.keys(calls.at(-1)).sort(), ['Action', 'Text']);
 });
 
 test('names and paths remain plain text and the terminal receives no command string', async (t) => {

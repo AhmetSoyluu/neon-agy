@@ -132,7 +132,27 @@ func (a *App) headless(n int, o Options) Outcome {
 		return Outcome{Err: err}
 	}
 	defer trackWorker(lifetime, cmd)()
-	r := readTurn(pipe, os.Stdout, os.Stderr)
+	r := scanTurn(pipe, os.Stdout, os.Stderr, func(e turnEvent) error {
+		if e.Event == "init" && e.ID != "" {
+			if o.ID != "" && !strings.EqualFold(o.ID, e.ID) {
+				return errors.New("beklenmeyen konuşma kimliği")
+			}
+			if err := o.lease.claim(e.ID); err != nil {
+				return err
+			}
+			if a.saved(e.ID) && !o.Pending {
+				_ = a.bookmark(Bookmark{ID: e.ID, Model: o.Model})
+			}
+		}
+		if e.Event == "step_update" {
+			if e.Step.Type == "tool" && e.Step.State == "ACTIVE" {
+				a.progress("tool", o.Model)
+			} else {
+				a.progress("working", o.Model)
+			}
+		}
+		return nil
+	})
 	if r.Err != nil {
 		_ = pipe.Close()
 	}

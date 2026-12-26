@@ -174,5 +174,12 @@ func describeMonitor(cfg Config, working, busy bool, readErr error) monitorState
 }
 func (a *App) monitor() monitorState {
 	err := a.load()
-	return describeMonitor(a.cfg, sessionRunning(), a.inUse(), err)
+	s := describeMonitor(a.cfg, sessionRunning(), a.inUse(), err)
+	if s.Dot == running {
+		if list, _, e := a.liveView(); e == nil && len(list) > 0 {
+			s.Headline = fmt.Sprintf("%d oturum çalışıyor", len(list))
+			s.Detail = fmt.Sprintf("Başlangıç hesabı %d • Ayrıntılar Hesap Merkezi’nde", a.cfg.Active)
+		}
+	}
+	return s
 }

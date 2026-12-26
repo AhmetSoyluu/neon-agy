@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,9 +28,10 @@ type Event struct {
 }
 
 type Stop struct {
-	ID                            string
-	Model                         string
-	Idle, Error, Quota, Ambiguous bool
+	ID                                      string
+	Model                                   string
+	Idle, Error, Quota, Ambiguous, Canceled bool
+	When                                    int64
 }
 
 func parseStop(r io.Reader) (Stop, error) {
@@ -44,13 +46,13 @@ func parseStop(r io.Reader) (Stop, error) {
 		return Stop{}, errors.New("alt konuşma")
 	}
 	failed := s.TerminationReason == "ERROR" || s.TerminationReason == "QUOTA_EXHAUSTED"
-	return Stop{ID: s.ConversationID, Model: s.ModelName, Idle: s.FullyIdle, Error: failed,
+	return Stop{When: time.Now().UnixNano(), Canceled: strings.Contains(strings.ToUpper(s.TerminationReason), "CANCEL"), ID: s.ConversationID, Model: s.ModelName, Idle: s.FullyIdle, Error: failed,
 		Quota:     failed && (quotaError(s.Error, false) || s.TerminationReason == "QUOTA_EXHAUSTED"),
 		Ambiguous: failed && (s.Error == "" || quotaError(s.Error, true))}, nil
 }
 
 func (e Event) busy() bool {
-	if e.Queue != 0 || e.State == "reviewing" || e.State == "working" || e.State == "tool_use" || e.State == "authenticating" {
+	if e.Queue != 0 || e.State == "reviewing" || e.State == "waiting_for_approval" || e.State == "awaiting_approval" || e.State == "working" || e.State == "tool_use" || e.State == "authenticating" {
 		return true
 	}
 	for _, sub := range e.Subagents {

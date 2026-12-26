@@ -317,18 +317,22 @@ func TestSingleInstance(t *testing.T) {
 }
 
 func TestRecheckAfterRefresh(t *testing.T) {
+	a := testApp(t)
+	done, err := a.startJob("terminal", "")
+	mustApply(t, err)
+	defer done()
 	p := Pool{start: 2}
 	reset := time.Now().Add(3 * time.Hour)
 	for n := 1; n <= 3; n++ {
 		p.remember(n, reset)
 	}
 	var seen []int
-	read := func(n int) Account { seen = append(seen, n); return Account{} }
-	if n, err := p.next(read); n != 0 || err == nil || len(seen) > 0 {
+	read := func(n int, _ string) Account { seen = append(seen, n); return Account{} }
+	if n, err := a.nextSlot(&p, "", read); n != 0 || err == nil || len(seen) > 0 {
 		t.Fatal("retried before reset")
 	}
 	p.reset[0] = time.Now().Add(-time.Minute)
-	if n, err := p.next(read); n != 1 || err != nil || !slices.Equal(seen, []int{1}) {
+	if n, err := a.nextSlot(&p, "", read); n != 1 || err != nil || !slices.Equal(seen, []int{1}) {
 		t.Fatal("refresh", n, err, seen)
 	}
 }

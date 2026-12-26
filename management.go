@@ -67,9 +67,10 @@ func (a *App) record(kind string, slot, previous int) {
 }
 
 type Preferences struct {
-	Refresh int
-	Reveal  bool
-	Recent  []string
+	Refresh                    int
+	Reveal                     bool
+	Recent                     []string
+	NoBalance, Muted, NoBackup bool
 }
 
 func (a *App) preferences() Preferences {
@@ -141,12 +142,20 @@ type PanelState struct {
 	Names                          [slots]string
 	Prefs                          Preferences
 	Events                         []Activity
+	Sessions                       []LiveSession
+	Empty                          [slots][2]int64
+	HubError                       bool
+	Backups                        []RecoveryInfo
 }
 
 func (a *App) state() PanelState {
 	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
 	s.Tray = trayResponding()
 	s.Editing = a.editing()
+	var hubErr error
+	s.Sessions, s.Empty, hubErr = a.liveView()
+	s.HubError = hubErr != nil
+	s.Backups = a.recoveryList()
 	for i, id := range a.cfg.IDs {
 		s.Bound[i] = id != ""
 	}
@@ -226,9 +235,10 @@ func (a *App) snapshot() (Snapshot, error) {
 }
 
 type Request struct {
-	Action, Text  string
-	Slot, Seconds int
-	Value         bool
+	Action, Text               string
+	Slot, Seconds              int
+	Value                      bool
+	NoBalance, Muted, NoBackup *bool
 }
 
 // Profile edits require all sessions to finish. A detached account stays

@@ -87,6 +87,15 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		prefs := a.preferences()
 		prefs.Refresh = r.Seconds
 		prefs.Reveal = r.Value
+		if r.NoBalance != nil {
+			prefs.NoBalance = *r.NoBalance
+		}
+		if r.Muted != nil {
+			prefs.Muted = *r.Muted
+		}
+		if r.NoBackup != nil {
+			prefs.NoBackup = *r.NoBackup
+		}
 		err = a.savePrefs(prefs)
 	case "pick":
 		path, e := pickFolder(d.hwnd)
@@ -107,6 +116,8 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			prefs.Recent = append(prefs.Recent[:r.Slot], prefs.Recent[r.Slot+1:]...)
 			err = a.savePrefs(prefs)
 		}
+	case "recover":
+		err = a.launchRecovery(r.Text)
 	case "launch":
 		err = a.launchProject(r.Value)
 	case "select", "rename", "auto", "remove":

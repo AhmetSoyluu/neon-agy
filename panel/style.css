@@ -1340,6 +1340,149 @@ dialog input {
     padding: 13px 2px 16px;
   }
 }
+#sessionJump {
+  padding: 8px 12px;
+  gap: 8px;
+  font-size: 12px;
+}
+#sessionJump i {
+  display: flex;
+  color: var(--mint);
+}
+#sessionJump svg {
+  width: 16px;
+  height: 16px;
+}
+#dialog:has(#balance) .row {
+  padding-block: 10px;
+  min-height: 42px;
+}
+#dialog:has(#balance) .actions {
+  position: sticky;
+  bottom: -24px;
+  background: #171d28;
+  padding-block: 14px;
+  margin-block: 0 -16px;
+}
+#sessions {
+  margin-top: 14px;
+  padding: 0 21px;
+}
+.sessionTop,
+.recoveryRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-block: 14px;
+}
+.sessionTop h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.sessionTop h3 span {
+  font-size: 12px;
+  background: #1b3535;
+  color: var(--mint);
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+.sessionTop button,
+.recoveryRow button {
+  margin-left: auto;
+  gap: 7px;
+  padding: 6px 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.sessionTop button svg {
+  width: 15px;
+  color: var(--mint);
+}
+.sessionsEmpty,
+.policy,
+.job time,
+.job small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sessionsEmpty {
+  padding-bottom: 16px;
+}
+.job {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1.1fr) minmax(0, 1fr) 144px 38px;
+  align-items: center;
+  gap: 13px;
+  border-top: 1px solid var(--edge);
+  padding: 12px 0;
+  font-size: 13px;
+}
+.job i {
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #232941;
+  color: var(--violet);
+  height: 32px;
+}
+.job svg {
+  width: 18px;
+}
+.job strong,
+.job small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.job small {
+  margin-top: 3px;
+}
+.jobState {
+  color: var(--mint);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.jobState:before {
+  content: '';
+  background: currentColor;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.jobState.quietText {
+  color: var(--dim);
+}
+.jobState.pendingText,
+.tag.cooling {
+  color: #ffc078;
+}
+.tag.cooling {
+  background: #34291f;
+}
+.jobState.dangerText {
+  color: var(--red);
+}
+.recoveryRow {
+  border-bottom: 1px solid var(--edge);
+  overflow-wrap: anywhere;
+}
+.recoveryRow p {
+  font-size: 12px;
+}
+@media (max-width: 760px) {
+  .policy,
+  .job time {
+    display: none;
+  }
+  .job {
+    grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) 114px;
+    gap: 10px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;

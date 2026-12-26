@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 const resumeMessage = "Önceki tur kota nedeniyle kesildi. Son kullanıcı isteğini ve kaydedilen ilerlemeyi kontrol ederek aynı görevde kaldığın yerden devam et. Bitmiş işlemleri tekrarlama. Sonucu belirsiz bir dış işlem veya geri alınamaz adım varsa yeniden çalıştırmadan önce kullanıcıya sor. Önceki görev görünmüyorsa tahminde bulunma, kullanıcıdan iste."
@@ -194,7 +195,7 @@ func (a *App) selectForTurn(n int) error {
 	return nil
 }
 
-func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account) error {
+func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account) (failure error) {
 	if err := a.restore(&o); err != nil {
 		return err
 	}
@@ -210,12 +211,29 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			o.Model = settings.Model
 		}
 	}
+	kind := "terminal"
+	if o.Print {
+		kind = "print"
+	}
+	done, err := a.startJob(kind, o.Model)
+	if err != nil {
+		return err
+	}
+	defer done()
+	defer func() {
+		if failure != nil {
+			a.alert("error", 0)
+		} else if o.Print {
+			a.alert("done", 0)
+		}
+	}()
+	previous := 0
 	pool := a.accountPool()
 	for {
 		if err := lifetime.Err(); err != nil {
 			return err
 		}
-		n, err := pool.next(func(n int) Account { return inspect(n, o.Model) })
+		n, err := a.nextSlot(&pool, o.Model, inspect)
 		if err != nil {
 			if a.cfg.Manual {
 				err = fmt.Errorf("otomatik geçiş kapalı. neon panel ile hesap seçebilirsiniz. %w", err)
@@ -228,7 +246,7 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		if err := lifetime.Err(); err != nil {
 			return err
 		}
-		if err := a.selectForTurn(n); err != nil {
+		if err := a.activate(n, previous, &pool); err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "\n  Neon • Hesap %d/3", n)
@@ -236,6 +254,12 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			fmt.Fprintf(os.Stderr, " • %s sürdürülüyor", o.ID[:8])
 		}
 		fmt.Fprintln(os.Stderr)
+		previous = n
+		if o.Print {
+			a.progress("working", o.Model)
+		} else {
+			a.progress("opening", o.Model)
+		}
 		result := run(n, o)
 		if err := lifetime.Err(); err != nil {
 			return err
@@ -255,12 +279,22 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		if result.Err != nil {
 			return result.Err
 		}
+		if result.Quota {
+			a.markEmpty(n, o.Model, time.Time{})
+			a.progress("switching", o.Model)
+		}
 		if o.ID != "" && a.saved(o.ID) {
 			if err := o.lease.claim(o.ID); err != nil {
 				return err
 			}
 			pending := result.Quota && (result.Input || result.Progress || o.Pending)
-			if err := a.bookmark(Bookmark{o.ID, o.Model, pending}); err != nil {
+			b := Bookmark{o.ID, o.Model, pending}
+			if pending && !a.preferences().NoBackup {
+				if e := a.backup(b, result.Sandbox || slices.Contains(o.Args, "--sandbox")); e != nil {
+					fmt.Fprintln(os.Stderr, "  Neon • Ek yedek oluşturulamadı. CLI kaydı kullanılacak.", e)
+				}
+			}
+			if err := a.bookmark(b); err != nil {
 				return err
 			}
 		}
@@ -275,6 +309,7 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		// Refresh the retry time after a long session. The model may
 		// have changed since preflight via /model in the native UI.
 		_, reset := inspect(n, o.Model).q.exhausted()
+		a.markEmpty(n, o.Model, reset)
 		pool.remember(n, reset)
 		if result.Input || result.Progress || o.Pending {
 			if !a.saved(o.ID) {

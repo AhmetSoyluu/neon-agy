@@ -88,6 +88,11 @@ func (t *trayHost) send(op uintptr, d *notificationData) bool {
 }
 func (t *trayHost) sync() {
 	state := t.app.monitor()
+	if t.registered {
+		if n, ok := t.app.takeNotice(); ok {
+			t.balloon(n)
+		}
+	}
 	if t.registered && t.current == state {
 		return
 	}
@@ -104,6 +109,39 @@ func (t *trayHost) sync() {
 	}
 	t.current = state
 }
+func notification(n notice) (notificationData, bool) {
+	title, body := "", ""
+	info := uint32(1)
+	switch n.Kind {
+	case "done":
+		title = "Görev tamamlandı"
+		body = "Yanıt terminalde hazır."
+	case "error":
+		title = "Oturumu kontrol et"
+		body = "İşlem tamamlanamadı. Ayrıntılar terminalde."
+		info = 2
+	case "switched":
+		title = "Hesap değişti"
+		body = fmt.Sprintf("Hesap %d → Hesap %d. Konuşma sürdürülüyor.", n.Previous, n.Slot)
+	default:
+		return notificationData{}, false
+	}
+	d := notificationData{Flags: 0x10, InfoFlags: info | 0x80}
+	h, _ := windows.UTF16FromString("Neon • " + title)
+	label := "Oturum " + n.Key
+	if n.Slot > 0 {
+		label += fmt.Sprintf(" • Hesap %d", n.Slot)
+	}
+	text, _ := windows.UTF16FromString(label + "\n" + body)
+	copy(d.InfoTitle[:len(d.InfoTitle)-1], h)
+	copy(d.Info[:len(d.Info)-1], text)
+	return d, true
+}
+func (t *trayHost) balloon(n notice) bool {
+	d, ok := notification(n)
+	return ok && t.send(nimModify, &d)
+}
+
 func (t *trayHost) open(refresh bool) {
 	var err error
 	if refresh {

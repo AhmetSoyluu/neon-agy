@@ -32,6 +32,9 @@ settings.json
 hooks.json
 active.lock
 coordination.lock
+hub.json
+recovery/
+*.ncb
 *.db
 *.pb
 *.pem
