@@ -275,3 +275,48 @@ test('tray preferences and a tray refresh use the regular dashboard actions', as
   assert.equal(calls.at(-1).Action, 'refresh');
   assert.ok(!calls.some((r) => r.Action === 'launch'));
 });
+
+test('Studio escapes task data and requires explicit confirmation for undo and run', async (t) => {
+  const root = 'C:\\proje';
+  const state = {
+    StudioRoot: root,
+    Studio: {
+      Tasks: [
+        {
+          ID: 'demo1',
+          Task: '<img src=x onerror=alert(1)>',
+          Phase: 'tamamlandı',
+          Files: ['<script>.go'],
+        },
+        { ID: 'demo2', Task: 'test', Phase: 'sırada' },
+      ],
+      History: [{ ID: 'demo2', Label: '<img src=x>', When: Date.now() }],
+    },
+  };
+  const { click, calls, get } = await panel(t, { state });
+  assert.equal(get('#studio img'), null);
+  assert.equal(get('#studio script'), null);
+  await click('[data-cmd="studioUndo"]');
+  assert.ok(!calls.some((r) => r.Action === 'studioUndo'));
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(calls.at(-1).Text, 'demo1');
+  await click('[data-cmd="studioRun"]');
+  await click('#dialog [data-cmd="close"]');
+  assert.ok(!calls.some((r) => r.Action === 'studioRun'));
+  await click('[data-cmd="timeline"]');
+  assert.equal(get('#dialog img'), null);
+});
+test('Dictation only populates task input and does not launch automation', async (t) => {
+  const { click, calls, get } = await panel(t, {
+    state: { StudioRoot: 'C:\\sample', Studio: { Tasks: [] } },
+  });
+  await click('[data-cmd="studioNew"]');
+  await click('[data-cmd="dictate"]');
+  assert.equal(calls.at(-1).Action, 'dictate');
+  get('#workText').value = '  testleri güncelle  ';
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'studioAdd');
+  assert.equal(calls.at(-1).Text, 'testleri güncelle');
+  assert.ok(!calls.some((r) => r.Action === 'studioRun'));
+});

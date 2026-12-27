@@ -21,6 +21,7 @@ const (
 )
 
 type LiveSession struct {
+	Specialty, File                  string
 	MemoryDir                        string
 	Key, Project, Kind, Model, Phase string
 	Slot                             int
@@ -127,7 +128,7 @@ func (a *App) startJob(kind, model string) (func(), error) {
 		}
 		return nil, err
 	}
-	a.job = LiveSession{Key: key, MemoryDir: a.project, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
+	a.job = LiveSession{Specialty: a.specialty, Key: key, MemoryDir: a.project, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
 	if err = a.hub(func(s *hubState) bool { s.Sessions[key] = a.job; return true }); err != nil {
 		windows.CloseHandle(h)
 		a.job = LiveSession{}
@@ -151,7 +152,11 @@ func (a *App) progress(phase, model string) {
 		return
 	}
 	a.job.Phase, a.job.Model = phase, model
-	_ = a.hub(func(s *hubState) bool { s.Sessions[a.job.Key] = a.job; return true })
+	_ = a.hub(func(s *hubState) bool {
+		a.job.File = s.Sessions[a.job.Key].File
+		s.Sessions[a.job.Key] = a.job
+		return true
+	})
 }
 
 func (a *App) alert(kind string, previous int) {

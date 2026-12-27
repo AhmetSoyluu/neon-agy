@@ -78,11 +78,23 @@ func helper(action string) {
 	var data []byte
 	switch action {
 	case "_stop":
-		s, err := parseStop(os.Stdin)
+		raw, _ := io.ReadAll(io.LimitReader(os.Stdin, 16<<20))
+		s, err := parseStop(bytes.NewReader(raw))
 		if err != nil {
 			return
 		}
 		data, _ = json.Marshal(s)
+		if s.Idle && !s.Error && !s.Canceled {
+			var ev struct{ LastUserInput string }
+			if json.Unmarshal(raw, &ev) == nil && ev.LastUserInput != "" {
+				a := App{root: filepath.Join(os.Getenv("LOCALAPPDATA"), "NeonAgy")}
+				key := os.Getenv("NEON_JOB_KEY")
+				if a.hub(func(h *hubState) bool { a.job = h.Sessions[key]; return false }) == nil && key != "" && a.job.Key == key {
+					a.project = a.job.MemoryDir
+					a.projectEvent("remember", strings.NewReader(ev.LastUserInput))
+				}
+			}
+		}
 	case "_status":
 		var e Event
 		if json.NewDecoder(io.LimitReader(os.Stdin, 2<<20)).Decode(&e) != nil {

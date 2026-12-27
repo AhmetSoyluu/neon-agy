@@ -222,6 +222,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 	if err := o.lease.claim(o.ID); err != nil {
 		return err
 	}
+	if o.Model == "auto" {
+		o.Model = a.selectModel(o.Prompt)
+	}
 	if o.Model == "" {
 		var settings struct{ Model string }
 		raw, err := os.ReadFile(filepath.Join(a.data(a.cfg.Active), "settings.json"))
@@ -242,6 +245,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 	}
 	defer done()
 	defer func() {
+		if a.flow != nil {
+			return
+		}
 		if failure != nil {
 			a.alert("error", 0)
 		} else if o.Print {

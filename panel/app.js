@@ -217,6 +217,7 @@
      <button class="square more" data-cmd="more" data-slot="${n}" aria-label="${nick} işlemleri" aria-haspopup="menu">${icon('more')}</button>
    </div>
    ${s.Problem ? `<div class="missing"><p>${icon('alert')}${esc(s.Problem)}</p><button class="outlined" data-cmd="${s.Ready ? 'refresh' : 'renew'}" data-slot="${n}"${disabled(busy && !s.Ready)}>${s.Ready ? 'Tekrar dene' : 'Girişi yenile'}</button></div>` : metric(q.Short, '5 saatlik kota', 'short') + metric(q.Weekly, 'Haftalık kota', 'weekly')}
+ ${s.ETA?.[group] > 0 ? '<small class="forecast">Bu hızla yaklaşık ' + esc(s.ETA[group]) + ' dk kaldı</small>' : ''}
  </article>`;
   }
   function drawSwitch() {
@@ -286,8 +287,7 @@
     const rows = all
       .map((job) => {
         const swarm = job.Kind === 'swarm' || job.Kind === 'plan';
-        const title =
-          job.Kind === 'media' ? 'Kulak ve Göz' : projectTitle((swarm && job.MemoryDir) || job.Project);
+        const title = job.Kind === 'media' ? 'Kulak ve Göz' : projectTitle(job.MemoryDir || job.Project);
         const type =
           job.Kind === 'merge'
             ? 'Swarm'
@@ -310,7 +310,7 @@
                 : '';
         return `<div class="job">
         <i>${icon(job.Kind === 'media' ? 'layers' : 'terminal')}</i>
-        <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${esc(type)} · ${esc(job.Key.slice(0, 6))}</small></div>
+        <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${esc(job.Specialty || (job.Kind === 'auto' ? 'Koordinatör' : type))} · ${esc(job.File || job.Key.slice(0, 6))}</small></div>
         <div><strong>${job.Slot ? esc(name(job.Slot)) : job.Phase === 'waiting' ? 'Tüm hesaplar dolu' : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
         <span class="jobState ${tone}">${esc(phaseLabel[job.Phase] || 'Bağlı')}</span>
         <time title="Başlangıç">${esc(new Date(job.Started).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }))}</time>
@@ -322,6 +322,117 @@
       <span class="policy">${!state.Auto ? 'Tek hesap' : state.Prefs.NoBalance ? 'Sırayla geçiş' : 'Dengeli dağıtım'}</span>
       <button data-cmd="backups" class="outlined">${icon('shield')}Yedekler · ${state.Backups?.length || 0}</button>
     </div>${state.HubError ? '<p class="sessionsEmpty">Oturum bilgileri okunamadı.</p>' : rows || '<p class="sessionsEmpty">Açık oturum yok. Yeni terminaller burada görünür.</p>'}`;
+  }
+  function drawStudio() {
+    const root = state.StudioRoot,
+      board = state.Studio || {},
+      items = board.Tasks || [];
+    const waiting = items.filter((t) => t.Phase === 'sırada').length;
+    const active = items.some(
+      (t) =>
+        ![
+          'sırada',
+          'iptal',
+          'geri alındı',
+          'kesildi',
+          'başarısız',
+          'tamamlandı',
+          'değişiklik yok',
+        ].includes(t.Phase),
+    );
+    const label = board.Blocked
+      ? 'Otomasyon kapalı'
+      : board.Paused
+        ? 'Duraklatıldı'
+        : active
+          ? 'Çalışıyor'
+          : waiting + ' sırada';
+    const release = state.Release;
+    const list = items
+      .slice()
+      .reverse()
+      .map((t) => {
+        const action = {
+          sırada: ['studioCancel', 'İptal'],
+          tamamlandı: ['studioUndo', 'Geri al'],
+          kesildi: t.Files?.length
+            ? ['studioRestore', 'Kurtar']
+            : t.Workspace
+              ? ['studioRecheck', 'Doğrula']
+              : ['studioCancel', 'İptal'],
+          başarısız: t.Workspace ? ['studioRecheck', 'Doğrula'] : null,
+        }[t.Phase];
+        return `<div class="workRow"><span class="workPhase">${esc(t.Phase)}</span><div><strong>${esc(t.Task)}</strong><small>${esc(t.Files?.length ? t.Files.join(' · ') : t.ID)}</small></div><button data-cmd="studioInspect" data-id="${esc(t.ID)}" class="subtle">İncele</button>${action ? `<button class="outlined" data-cmd="${action[0]}" data-id="${esc(t.ID)}"${disabled(locked)}>${action[1]}</button>` : ''}</div>`;
+      })
+      .join('');
+    $('studio').innerHTML =
+      `<div class="workHead"><div><h3>Görev merkezi <small>4.0</small></h3><p title="${esc(root)}">${esc(root ? projectTitle(root) + ' · ' + label : 'Başlamak için Git projesi seç')}</p></div>
+    <button data-cmd="timeline" class="subtle">${icon('history')}Geçmiş</button>
+    <button data-cmd="studioNew" class="outlined"${disabled(locked || board.Blocked)}>${icon('plus')}Görev ekle</button>
+    ${active && !board.Paused ? '<button data-cmd="studioPause" class="outlined">Duraklat</button>' : `<button data-cmd="studioRun" class="primary"${disabled(locked || !waiting || board.Blocked)}>Kuyruğu başlat</button>`}</div>
+    ${list ? '<div class="workList">' + list + '</div>' : ''}
+    <div class="workFoot"><span>${release?.Newer ? 'Yeni sürüm yayımlandı · ' + esc(release.Version) : release?.Checked ? 'GitHub sürümü · ' + esc(release.Version) : 'Neon 4.0.0'}</span><button class="subtle" data-cmd="versionCheck">Güncellemeleri denetle</button></div>`;
+  }
+  async function studioNew() {
+    if (!state.StudioRoot) {
+      if (!(await change('pick')) || !state.StudioRoot) return;
+    }
+    const Root = state.StudioRoot;
+    modal(
+      'Kuyruğa görev ekle',
+      `<p>${esc(Root)}</p><textarea id="workText" rows="5" maxlength="6000" placeholder="Neon bu projede ne yapsın?" aria-label="Görev"></textarea><button type="button" data-cmd="dictate" class="outlined">Sesle yaz · Win + H</button><p class="hint">Windows sesle yazma kullanılır. Metni kontrol edip sıraya ekle. Çalışan kuyruk yeni görevleri otomatik alır.</p>`,
+      'Sıraya ekle',
+      async () => {
+        const Text = $('workText').value.trim();
+        if (!Text) return $('workText').focus();
+        if (await change('studioAdd', { Root, Text }, 'Görev sıraya eklendi.')) closeDialog();
+      },
+    );
+    $('workText').focus();
+  }
+  function studioAction(cmd, id) {
+    const Root = state.StudioRoot,
+      t = state.Studio?.Tasks?.find((x) => x.ID === id);
+    if (cmd === 'studioInspect' && t) {
+      modal(
+        'Görev ayrıntıları',
+        `<p>${esc(t.Task)}</p><p>${esc(t.Summary || t.Phase)}</p><p class="hint">${esc(t.Checkpoint || t.ID)}</p><p>${esc(t.Files?.join(' · '))}</p>`,
+      );
+      return;
+    }
+    const [title, body, ok] = {
+      studioRecheck: [
+        'Yeniden doğrula',
+        'Birleşen kopyada test ve denetim çalışır. Model kotası kullanılır.',
+        'Doğrula',
+      ],
+      studioUndo: [
+        'Değişiklikleri geri al',
+        'Bu görevin değiştirdiği dosyalar kontrol edilecek. Sonradan düzenlenmiş dosya varsa işlem duracak.',
+        'Geri al',
+      ],
+      studioRun: [
+        'Görev kuyruğunu başlat',
+        'Bu projedeki görevler model kotası kullanır. Test komutları yerel bilgisayarda çalışır. Yalnız güvendiğin projelerde başlat.',
+        'Başlat',
+      ],
+      studioCancel: ['Görevi iptal et', 'Bu görev kuyruktan çıkarılacak.', 'İptal et'],
+      studioRestore: [
+        'Kesintiden kurtar',
+        'Yalnızca doğrulanmış ve projeyle uyumlu bir yama uygulanabilir.',
+        'Kurtar',
+      ],
+    }[cmd];
+    modal(
+      title,
+      `<p>${esc(t?.Task || Root)}</p><p>${body}</p>`,
+      ok,
+      async () => {
+        closeDialog();
+        await change(cmd, { Root, Text: id || '' }, 'İşlem tamamlandı.');
+      },
+      cmd === 'studioUndo',
+    );
   }
   function backups() {
     const entries = state.Backups || [];
@@ -363,6 +474,7 @@
     drawSwitch();
     drawTerminal();
     drawSessions();
+    drawStudio();
     updateTime();
     if (cmd && !$('dialog').open && $('menu').hidden && document.activeElement === document.body) {
       document
@@ -655,6 +767,43 @@
     }
     closeMenu();
     switch (cmd) {
+      case 'dictate': {
+        const field = $('workText');
+        if (!field || !$('dialog').open) break;
+        field.focus();
+        rpc('dictate').catch((e) => notify(e.message, true));
+        break;
+      }
+      case 'studioNew':
+        studioNew();
+        break;
+      case 'studioPause':
+        change(cmd, { Root: state.StudioRoot }, 'Kuyruk mevcut görevden sonra duracak.');
+        break;
+      case 'studioUndo':
+      case 'studioRun':
+      case 'studioCancel':
+      case 'studioRecheck':
+      case 'studioRestore':
+      case 'studioInspect':
+        studioAction(cmd, b.dataset.id);
+        break;
+      case 'versionCheck':
+        change(cmd, {}, 'Sürüm kontrol edildi.');
+        break;
+      case 'timeline':
+        modal(
+          'Proje geçmişi',
+          '<div class="timeline">' +
+            ((state.Studio?.History || [])
+              .map(
+                (h) =>
+                  `<p><small>${esc(new Date(h.When).toLocaleString('tr-TR'))} · ${esc(h.ID.slice(-6))}</small><br>${esc(h.Label)}</p>`,
+              )
+              .join('') || '<p>Henüz kayıt yok.</p>') +
+            '</div>',
+        );
+        break;
       case 'refresh':
         refresh();
         break;

@@ -77,6 +77,52 @@ func (d *Dashboard) handle(r Request) (any, error) {
 	defer d.edit.Unlock()
 	var err error
 	switch r.Action {
+	case "studioAdd", "studioUndo", "studioRun", "studioPause", "studioCancel", "studioRestore", "studioRecheck":
+		recent := a.preferences().Recent
+		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		a.cwd = r.Root
+		a.project = r.Root
+		switch r.Action {
+		case "studioAdd":
+			_, err = a.addTask(r.Text)
+		case "studioUndo":
+			err = a.undo(r.Text)
+		case "studioCancel":
+			err = a.queue([]string{"iptal", r.Text})
+		case "studioRestore":
+			err = a.restoreRun(r.Text)
+		case "studioRecheck":
+			if !checkpointID.MatchString(r.Text) {
+				return nil, errors.New("geçersiz görev")
+			}
+			err = a.child(a.cwd, false, "_project", "kuyruk", "dogrula", r.Text)
+		case "studioRun":
+			err = a.child(a.cwd, false, "_project", "kuyruk", "devam")
+		case "studioPause":
+			err = a.queue([]string{"duraklat"})
+		}
+	case "dictate":
+		// Only a click in the focused panel can request the OS voice typing UI.
+		active, _, _ := user32.NewProc("GetForegroundWindow").Call()
+		if active == 0 || active != d.hwnd {
+			return nil, errors.New("önce Neon penceresini etkinleştirin")
+		}
+		type keyInput struct {
+			Kind, Padding    uint32
+			Key, Scan        uint16
+			Flags, Time, Pad uint32
+			Extra, Reserved  uintptr
+		}
+		keys := [4]keyInput{{Kind: 1, Key: 0x5B}, {Kind: 1, Key: 0x48}, {Kind: 1, Key: 0x48, Flags: 2}, {Kind: 1, Key: 0x5B, Flags: 2}}
+		count, _, _ := user32.NewProc("SendInput").Call(4, uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0]))
+		if count != 4 {
+			return nil, errors.New("Windows sesle yazma açılamadı. Windows + H tuşlarını kullanın")
+		}
+		return true, nil
+	case "versionCheck":
+		_, err = a.remoteVersion()
 	case "tray":
 		if r.Value {
 			err = ensureTray()
@@ -212,6 +258,9 @@ func runDesktop() error {
 	defer stopExit()
 	v.SetSize(int(min(w, 760*dpi/96)), int(min(h, 615*dpi/96)), webview.HintMin)
 	d := Dashboard{base: *a, hwnd: uintptr(v.Window())}
+	if time.Since(time.UnixMilli(a.lastVersion().Checked)) > 24*time.Hour {
+		go func() { _, _ = a.remoteVersion() }()
+	}
 	on := uint32(1)
 	dwm := windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 	dwm.Call(d.hwnd, 20, uintptr(unsafe.Pointer(&on)), 4)

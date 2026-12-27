@@ -19,6 +19,9 @@ const checkpointPrefix = "refs/neon/checkpoints/"
 var checkpointID = regexp.MustCompile("^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$")
 
 func gitCall(dir string, input []byte, args ...string) ([]byte, error) {
+	return gitIndex(dir, "", input, args...)
+}
+func gitIndex(dir, index string, input []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(lifetime, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "-c", "user.name=Neon", "-c", "user.email=neon@localhost", "-c", "commit.gpgsign=false"}, args...)...)
@@ -28,6 +31,9 @@ func gitCall(dir string, input []byte, args ...string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
 	b, e := cmd.Output()
 	if e != nil {
 		detail := strings.TrimSpace(stderr.String())

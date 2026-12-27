@@ -135,6 +135,9 @@ func (a *App) profileBlocked(access uint32) bool {
 }
 
 type PanelState struct {
+	Studio                         board
+	StudioRoot                     string
+	Release                        updateInfo
 	Active                         int
 	Auto, Busy, CanResume, Pending bool
 	Tray, Editing                  bool
@@ -150,6 +153,24 @@ type PanelState struct {
 
 func (a *App) state() PanelState {
 	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
+	s.Release = a.lastVersion()
+	if len(s.Prefs.Recent) > 0 {
+		p := *a
+		p.project = canonical(s.Prefs.Recent[0])
+		if _, err := os.Stat(filepath.Join(p.project, ".git")); err != nil {
+			if root := repository(p.project); root != "" {
+				p.project = root
+			}
+		}
+		s.StudioRoot = p.project
+		s.Studio, _ = p.view()
+		for i := range s.Studio.Tasks {
+			t := &s.Studio.Tasks[i]
+			t.Task = short(t.Task, 100)
+			t.Summary = short(t.Summary, 250)
+			t.Owner = ""
+		}
+	}
 	s.Tray = trayResponding()
 	s.Editing = a.editing()
 	var hubErr error
@@ -172,6 +193,7 @@ func (a *App) state() PanelState {
 }
 
 type PanelAccount struct {
+	ETA              estimate
 	Slot             int
 	Address, Problem string
 	Ready            bool
@@ -230,12 +252,16 @@ func (a *App) snapshot() (Snapshot, error) {
 		return Snapshot{}, errors.New("hesap listesi değişti, yeniden güncelleyin")
 	}
 	snap.Time = time.Now().UnixMilli()
+	eta := a.meter(snap.Cards, snap.Time)
+	for i := range snap.Cards {
+		snap.Cards[i].ETA = eta[i]
+	}
 	snap.State = a.state()
 	return snap, nil
 }
 
 type Request struct {
-	Action, Text               string
+	Action, Text, Root         string
 	Slot, Seconds              int
 	Value                      bool
 	NoBalance, Muted, NoBackup *bool

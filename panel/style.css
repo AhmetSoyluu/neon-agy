@@ -1489,3 +1489,92 @@ dialog input {
     transition: none !important;
   }
 }
+
+#studio {
+  margin-top: var(--gap);
+  overflow: hidden;
+}
+.workHead,
+.workRow,
+.workFoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+}
+.workHead {
+  flex-wrap: wrap;
+  background: linear-gradient(99deg, rgba(107, 90, 234, 0.09), transparent);
+}
+.workHead > div,
+.workRow > div {
+  flex: 1;
+  min-width: 120px;
+}
+.workHead h3 small,
+.workPhase,
+.forecast {
+  color: var(--mint);
+  font-size: 12px;
+}
+.workHead small {
+  margin-left: 7px;
+}
+.workHead p,
+.workRow small,
+.workFoot,
+.timeline small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.workRow small,
+.workHead p,
+.workRow strong {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.workRow small,
+.workHead p {
+  margin-top: 5px;
+}
+.workList,
+.timeline {
+  max-height: 325px;
+  overflow: auto;
+}
+.workRow,
+.workFoot {
+  border-top: 1px solid var(--edge);
+}
+.workPhase {
+  width: 115px;
+  overflow-wrap: anywhere;
+}
+.workFoot {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+#workText {
+  margin: 14px 0;
+  width: 100%;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--base);
+  padding: 13px;
+  font: inherit;
+  color: inherit;
+  resize: vertical;
+}
+#workText:focus {
+  outline: 1px solid var(--mint);
+}
+.forecast {
+  display: block;
+  padding: 4px 18px 12px;
+}
+.timeline p {
+  padding: 9px;
+  border-bottom: 1px solid var(--edge);
+}

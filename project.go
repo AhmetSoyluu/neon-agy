@@ -151,9 +151,9 @@ func (a *App) claimFile(path string) error {
 		path = filepath.Join(a.cwd, path)
 	}
 	path = canonical(path)
-	if a.job.Kind == "swarm" || a.job.Kind == "plan" {
+	if a.job.Kind == "swarm" || a.job.Kind == "plan" || a.job.Kind == "repair" || a.job.Kind == "review" {
 		rel, err := filepath.Rel(canonical(a.cwd), path)
-		if a.job.Kind == "plan" || err != nil || !filepath.IsLocal(rel) || strings.Contains("\\"+strings.ToLower(rel)+"\\", "\\.git\\") {
+		if a.job.Kind == "plan" || a.job.Kind == "review" || err != nil || !filepath.IsLocal(rel) || strings.Contains("\\"+strings.ToLower(rel)+"\\", "\\.git\\") {
 			return errors.New("ajan yalnızca kendi çalışma alanında dosya düzenleyebilir")
 		}
 	}
@@ -168,8 +168,13 @@ func (a *App) claimFile(path string) error {
 			denied = true
 			return false
 		}
+		if a.job.Key != "" {
+			live := s.Sessions[a.job.Key]
+			live.File = filepath.Base(path)
+			s.Sessions[a.job.Key] = live
+		}
 		if owner == a.job.Key {
-			return false
+			return true
 		}
 		if s.Claims == nil {
 			s.Claims = map[string]string{}
@@ -188,12 +193,19 @@ func (a *App) claimFile(path string) error {
 
 func (a *App) projectEvent(action string, src io.Reader) any {
 	deny := func(reason string) any { return map[string]string{"decision": "deny", "reason": reason} }
+	if action == "remember" {
+		if a.job.Kind == "terminal" || a.job.Kind == "print" {
+			data, _ := io.ReadAll(io.LimitReader(src, 8192))
+			a.remember(string(data))
+		}
+		return nil
+	}
 	if action == "_memory" {
-		notes, e := a.readNotes()
+		content, e := a.contextBrief()
 		if e != nil {
 			return struct{}{}
 		}
-		content := describeNotes(a.project, notes)
+
 		if content == "" {
 			return struct{}{}
 		}
@@ -246,5 +258,6 @@ func projectHelper(action string) {
 	if a.project == "" {
 		a.project = a.cwd
 	}
+
 	_ = json.NewEncoder(os.Stdout).Encode(a.projectEvent(action, os.Stdin))
 }

@@ -113,6 +113,10 @@ func notification(n notice) (notificationData, bool) {
 	title, body := "", ""
 	info := uint32(1)
 	switch n.Kind {
+	case "review":
+		title = "Onay bekleniyor"
+		body = "Devam etmek için Neon terminalini kontrol et."
+		info = 2
 	case "done":
 		title = "Görev tamamlandı"
 		body = "Yanıt terminalde hazır."

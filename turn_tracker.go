@@ -3,6 +3,7 @@ package main
 // Read only official state and stop events. Do not infer task completion
 // from a quiet terminal, an approval pause, or the user closing a shell.
 type turnTracker struct {
+	approval bool
 	lastStop int64
 	active   bool
 	fallback bool
@@ -31,6 +32,10 @@ func (t *turnTracker) observe(a *App, e Event, s Stop, hasStop bool) {
 	if e.busy() && phase == "idle" {
 		phase = "working"
 	}
+	if (e.State == "waiting_for_approval" || e.State == "awaiting_approval") && !t.approval {
+		a.alert("review", 0)
+	}
+	t.approval = e.State == "waiting_for_approval" || e.State == "awaiting_approval"
 	a.progress(phase, e.Model.ID)
 	if phase == "working" || phase == "tool" {
 		t.active = true

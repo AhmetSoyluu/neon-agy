@@ -6,11 +6,45 @@ Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI k
 
 **`neon`** proje klasöründe Antigravity terminalini, **`neon panel`** masaüstü uygulamasını açar. Terminali kullanırken panel kapalı kalabilir. Normal `agy` komutu ve daha önce açılmış oturumlar bağımsız çalışır.
 
+## Neon 4.0 görev merkezi
+
+En az bir commit bulunan güvenilir bir Git projesinde çalıştırın.
+
+```powershell
+neon auto "Ürün aramasına kategori filtresi ve test ekle"
+neon kuyruk ekle "Arama sonuçlarının mobil görünümünü düzelt"
+neon kuyruk ekle "Boş sonuç durumunu sına"
+neon kuyruk baslat
+```
+
+- **Otonom çalışma ve uzmanlar.** `auto` yalnız verdiğiniz görevi başlatır. Planlayıcı aynı başlangıç sürümünden üç görev çıkarır. Arayüz, iş mantığı ve test uzmanları ayrı Git kopyalarında çalışır. Ayrı bir ajan birleşen değişiklikleri inceler. `neon denetle` izlenen yerel değişiklikleri de inceletebilir. Planlama, ajanlar, görsel inceleme ve düzeltmeler ayrı model çağrıları yapar.
+- **Test ve düzeltme.** Go, npm, pytest veya Cargo testi algılanırsa çalıştırılır. Test komutu bulunmazsa yalnız Git ve inceleme kontrolleri yapılır. Test, görünüm veya inceleme itirazı üzerine en fazla iki düzeltme ve yeniden test yapılır. Çakışan dosyalar ve geçersiz inceleme yanıtları işlemi durdurur. Çalışma kopyası bir güvenlik sınırı değildir. Projenin testleri Windows hesabınızla çalışır.
+- **Görsel doğrulama.** Yerel statik `index.html` bulunursa Edge veya Chrome ile 1440×960 ve 390×844 ekran görüntüleri alınır. Otomatik denetim iki PNG'yi Gemini'ye gönderir ve her dosya için tamamlanmış bir okuma arar. Dinamik sunucu, uzak kaynaklar ve oturum açma gerektiren sayfalarda gerçek kullanıcı akışını doğrulamaz. `neon gorsel [KLASÖR]` yalnız yerel ekran görüntülerini kaydeder. Başlangıç klasörleri proje kökü, dist, build, public, web ve frontend'dir.
+- **Kuyruk ve kesintiler.** `neon kuyruk` listeyi gösterir. `neon kuyruk duraklat` mevcut görevden sonra durur. `neon kuyruk devam` çalışmayı sürdürür. Sonraki görev önceki görevlerin oluşturduğu dosyaları geçici Git dizininden görür. İlgisiz izlenmeyen dosyalar dahil edilmez. İlk hatada kuyruk durur. Açılışta sahip işlemi kalmayan işler kesildi olarak görünür. `neon kuyruk kurtar ID` yalnız doğrulanmış ve uyumlu yamayı uygular. Birleşmiş ama henüz onaylanmamış sonuçlarda `neon kuyruk dogrula ID` test ve model denetimlerini yeniden çalıştırır. Bu işlem kota kullanır. Daha erken kesintide çalışma kopyalarını inceleyip `neon kuyruk iptal ID` kullanın. Yeniden başlatmada kendiliğinden komut çalışmaz.
+- **Değişiklik geçmişi.** `neon gecmis` aşamaları listeler. `neon geri ID` tamamlanmış bir Auto görevini tersine çevirir. HEAD veya ilgili dosyalardaki içerik değiştiyse durur. Panelde aynı işlem **Geri al** düğmesiyle yapılır. Orijinal dosyalar ve yama Windows kullanıcı hesabıyla şifrelenerek saklanır. Sınırlar yama için 16 MB, özgün dosyaların toplamı için 48 MB'tır.
+- **Canlı panel.** `neon panel` içinde proje seçin. Görev merkezi sırayı, görev aşamalarını ve değişen dosyaları gösterir. Oturumlar bölümü uzmanı, hesabı ve desteklenen araçlarda son düzenlenen dosyayı gösterir. Sağ alttaki simge tamamlanma, açık onay isteği, hata ve geçiş bildirimlerini taşır. **Görev ekle → Sesle yaz** Windows sesle yazmayı açar. Mikrofon ve dil desteği gereklidir. Metni inceleyip sıraya ekleyin. Çalışan kuyruk yeni işleri alabilir.
+- **Otomatik hafıza.** Uygun Stop olaylarında son kullanıcı metninden `Karar:`, `Tercih:`, `Çözüm:` ve `Bundan sonra` ile başlayan kısa satırlar alınır. Tamamlanan otomasyonların inceleme özetleri yeni proje bağlamına eklenir. Bu içerik modele gidebilir. Hassas bilgileri girmeyin. `neon proje hafiza kapat` otomatik kaydı ve aktarımını durdurur, elle girilen notlar korunur. `neon ozet` kısa bağlamı gösterir. `neon sikistir` CLI'ın yedekli sıkıştırmasını son boşta olan konuşmaya uygular, `neon sikistir geri` yedeği geri açar.
+- **Model ve kota.** `neon model "Görev"` yerel CLI kataloğundan görev uzunluğu ve anahtar kelimelerle Gemini seviyesi önerir. Auto bu seçimi kullanır. Normal CLI için `neon --model auto -i "Görev"` yazın. `neon tahmin` ve panel, aynı kota döneminde en az beş dakika ve üç ölçümden sonra doğrusal tüketim tahmini sunar. Sıfırlanma daha yakınsa veya tüketim ölçülemiyorsa tahmin verilmez.
+- **Proje izinleri.** `neon proje izin normal`, `neon proje izin atla` veya `neon proje izin genel` etkileşimli terminallerin izin tercihini belirler. `neon --onayli` önceliklidir. `neon proje otomasyon kapat` Auto, kuyruk yürütme ve Swarm'ı engeller. Aynı ayarı `ac` ile geri açın. Bu tercihler proje dosyalarının dışında tutulur.
+- **Güncelleme kontrolü.** Panel açılışında son başarılı kontrolden 24 saat geçtiyse GitHub main dalındaki sürüm okunur. `neon guncelle` elle denetler. Otomatik indirme ve çalıştırma yapılmaz.
+
+### Claude Code, Codex ve telefon
+
+```powershell
+codex mcp add neon -- neon mcp
+claude mcp add --scope user neon -- neon mcp
+neon proje mcp ac
+```
+
+`neon mcp` [MCP stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) sunucusudur. İlk iki komut istemci başına bir defa yeterlidir. İstemcileri yeniden açın. Son komutu yalnız erişim vereceğiniz projenin Git kökünde çalıştırın. `neon_status` ve `neon_queue` mutlak `project` yolu alır, ikincisi ayrıca `task` alır. Durdurulmuş kuyruk kendiliğinden başlamaz. Aktif kuyruk eklenen görevleri çalıştırabilir. Erişimi `neon proje mcp kapat` ile kapatın.
+
+`neon telefon ac` seçili hesabın [Antigravity Remote Control](https://antigravity.google/docs/remote-control) hizmetini Windows oturumu süresince açar. `neon telefon oturum` normal izinlerle seçili hesaba sabitlenmiş bir terminal başlatır. Erişimi aynı hesapta `neon telefon durum` ile denetleyin ve `neon telefon kapat` ile kapatın. `neon telefon esle` yalnız desteklenen Business hesaplarında tek seferlik kod üretir. Bu bağlantı ilgili Antigravity oturumunu kapsar. Neon paneli ağa açılmaz. Haricî uzaktan erişim hizmetini ayrı olarak kapatın.
+
 ## Kurulum
 
 Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) ve [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) gerekir. Antigravity CLI 1.6.2 ile denendi. Neon bağımsız bir yardımcı uygulamadır. Google tarafından yayımlanmamıştır.
 
-1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin veya kaynak koddan derleyin. İsterseniz `Get-FileHash .\neon-1.4.0-windows-x64.zip` sonucunu paketin SHA-256 değeriyle karşılaştırın.
+1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) bölümünden Windows x64 ZIP paketini indirin veya kaynak koddan derleyin. İsterseniz `Get-FileHash .\neon-4.0.0-windows-x64.zip` sonucunu paketin SHA-256 değeriyle karşılaştırın.
 2. Arşivi yerel bir klasöre çıkarın. Taşınabilir kullanım için iki EXE dosyasını aynı klasörde tutun ve **Neon Panel.exe** dosyasını açın.
 3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatın. İzleyici çalışıyorsa `neon simge kapat` yazın. Yeni sürüm klasöründe `.\install.ps1 -Update` çalıştırın.
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.
@@ -115,7 +149,7 @@ neon hafiza bitti 2
 neon hafiza sil 3
 ```
 
-Notlar Git köküne, Git yoksa geçerli klasöre göre ayrılır. Yerel Windows hesabıyla şifrelenerek `%LOCALAPPDATA%\NeonAgy\memory` altında saklanır. Neon yeni konuşmaya bilinen proje dosyalarının adlarını ve kaydettiğiniz notları eklemek için [Antigravity CLI’ın SessionStart kancasını](https://antigravity.google/docs/hooks/?tab=cli) kullanır. Notlar model bağlamına girebilir. Şifre, anahtar veya paylaşılmaması gereken veri eklemeyin. Tüm sohbetlerden otomatik karar çıkarılmaz.
+Notlar Git köküne, Git yoksa geçerli klasöre göre ayrılır. Yerel Windows hesabıyla şifrelenerek `%LOCALAPPDATA%\NeonAgy\memory` altında saklanır. Neon yeni konuşmaya bilinen proje dosyalarının adlarını ve kaydettiğiniz notları eklemek için [Antigravity CLI’ın SessionStart kancasını](https://antigravity.google/docs/hooks/?tab=cli) kullanır. Notlar model bağlamına girebilir. Şifre, anahtar veya paylaşılmaması gereken veri eklemeyin. 4.0 görev merkezinin otomatik kayıtları yukarıda açıklanmıştır.
 
 ### Çakışma koruması ve Git kontrol noktaları
 

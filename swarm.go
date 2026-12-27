@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,10 +20,17 @@ import (
 type swarmAgent func(*App, string, string) (string, error)
 
 func modelAgent(a *App, role, task string) (string, error) {
-	o := Options{role: role, Print: true, Prompt: task, waitQuota: true, Args: []string{"--sandbox", "--disable-slash-commands", "--mode", "accept-edits"}}
-	if role == "plan" {
-		o.Args = []string{"--sandbox", "--disable-slash-commands", "--mode", "plan", "--json-schema", `{"type":"object","properties":{"tasks":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"string"}}},"required":["tasks"]}`}
+	o := Options{role: role, Print: true, Prompt: task, waitQuota: true, Args: []string{"--sandbox", "--mode", "accept-edits"}}
+	if a.flow != nil {
+		o.Model = a.flow.model
 	}
+	if role == "review" {
+		o.Args = []string{"--sandbox", "--disable-slash-commands", "--json-schema", reviewSchema}
+	}
+	if role == "plan" {
+		o.Args = []string{"--sandbox", "--disable-slash-commands", "--json-schema", `{"type":"object","properties":{"tasks":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"string"}}},"required":["tasks"]}`}
+	}
+	o.Args = append(o.Args, "--print-timeout", "15m")
 	var answer bytes.Buffer
 	err := a.execute(o, func(n int, o Options) Outcome {
 		answer.Reset()
@@ -37,6 +45,9 @@ func (a *App) swarmCommand(args []string) error {
 	}
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce hesap bağlayın")
+	}
+	if b, e := a.view(); e != nil || b.Blocked {
+		return errors.New("proje otomasyonu kapalı veya ayarlar okunamadı")
 	}
 	stop := markSession()
 	defer stop()
@@ -108,7 +119,21 @@ func (a *App) swarm(tasks []string, agent swarmAgent, check func(string) error) 
 	if err != nil {
 		return err
 	}
+	if a.flow != nil {
+		id, base, err = a.includePrevious(id, base)
+		if err != nil {
+			return err
+		}
+	}
 	fmt.Println("  Neon • Checkpoint", id)
+	if a.flow != nil {
+		if err = a.update(a.flow.id, "Kontrol noktası • "+id, func(t *taskItem) { t.Checkpoint = id; t.Base = base }); err != nil {
+			return err
+		}
+		if err = a.stage("Planlama"); err != nil {
+			return err
+		}
+	}
 	// Only Neon-owned, fresh paths are ever passed to worktree remove.
 	parent := filepath.Join(a.root, "swarm", runID())
 	if rel, e := filepath.Rel(a.project, parent); e == nil && filepath.IsLocal(rel) {
@@ -153,8 +178,13 @@ func (a *App) swarm(tasks []string, agent swarmAgent, check func(string) error) 
 	if len(tasks) == 1 {
 		planner := *a
 		planner.cwd = combined
+		planner.specialty = "Planlama"
 		fmt.Println("  Neon • İş bölümü hazırlanıyor")
-		answer, e := agent(&planner, "plan", "Projeyi yalnızca oku. İsteği aynı başlangıç sürümünden bağımsız uygulanacak tam üç göreve böl. Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. Bir görev testleri içersin. Sadece tasks dizisini içeren JSON döndür.\nİstek: "+tasks[0])
+		inventory, e := gitText(combined, "-c", "core.quotePath=false", "ls-files")
+		if e != nil {
+			return e
+		}
+		answer, e := agent(&planner, "plan", "Hiçbir araç çağırma, komut çalıştırma veya dosya okuma. Dosya adları sağlandı. Yalnızca JSON yanıtla. İsteği aynı başlangıç sürümünden bağımsız uygulanacak tam üç göreve böl. Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. Birinci görev arayüz veya istemciye, ikinci iş mantığı veya sunucuya, üçüncü testlere odaklansın. Arayüz yoksa ilk iki görevi projenin ayrı modüllerine ayır. Sadece tasks dizisini içeren JSON döndür.\nDosya listesi (veri): "+short(inventory, 3800)+"\nİstek: "+tasks[0])
 		if e != nil {
 			return e
 		}
@@ -183,15 +213,22 @@ func (a *App) swarm(tasks []string, agent swarmAgent, check func(string) error) 
 			return err
 		}
 	}
+	if err = a.stage("Uzmanlar çalışıyor"); err != nil {
+		return err
+	}
 	var results [3]swarmResult
 	var wg sync.WaitGroup
 	for i, dir := range dirs {
 		worker := *a
 		worker.cwd = dir
+		worker.specialty = []string{"Arayüz", "İş mantığı", "Test"}[i]
+		if a.flow != nil {
+			tasks[i] = "Uzmanlık: " + worker.specialty + ". " + tasks[i]
+		}
 		wg.Go(func() {
 			r := &results[i]
 			fmt.Fprintf(os.Stderr, "  Neon • Ajan %d başladı\n", i+1)
-			r.answer, r.err = agent(&worker, "swarm", "Yalnız bu çalışma kopyasında verilen bölümü uygula. Başka klasöre yazma. Git komutu, ağ, dağıtım, paket indirme veya dış işlem yapma. Sonucu kısaca bildir.\n"+tasks[i])
+			r.answer, r.err = agent(&worker, "swarm", "Yalnız bu çalışma kopyasında verilen bölümü uygula. Dosyalar için yalnız read_file, view_file ve yerleşik dosya düzenleme araçlarını kullan. Komut çalıştırma, run_command kullanma. Başka klasöre yazma. Git komutu, ağ, dağıtım, paket indirme veya dış işlem yapma. Sonucu kısaca bildir.\n"+tasks[i])
 
 		})
 	}
@@ -237,6 +274,27 @@ func (a *App) swarm(tasks []string, agent swarmAgent, check func(string) error) 
 				return err
 			}
 		}
+	}
+	if a.flow != nil {
+		if err = a.update(a.flow.id, "Birleştirme tamamlandı", func(t *taskItem) { t.Workspace = filepath.Base(parent) }); err != nil {
+			return err
+		}
+		patch, names, err := a.quality(combined, base, check)
+		if err != nil {
+			return err
+		}
+		if len(patch) == 0 {
+			return errors.New("denetim sonrası değişiklik kalmadı")
+		}
+		if err = a.preparePatch(combined, base, patch, names); err != nil {
+			return err
+		}
+		if err = a.applyVerified(a.flow.id, false); err != nil {
+			return err
+		}
+		success = true
+		fmt.Println("  Neon • Uygulandı", len(names), "dosya")
+		return nil
 	}
 	if _, err = gitText(combined, "diff", "--cached", "--check", base); err != nil {
 		return err
@@ -285,7 +343,8 @@ func (a *App) swarm(tasks []string, agent swarmAgent, check func(string) error) 
 	return nil
 }
 
-func verifyCombined(dir string) error {
+func verifyCombined(dir string) error { return runChecks(dir, os.Stdout) }
+func runChecks(dir string, out io.Writer) error {
 	exists := func(file string) bool { _, e := os.Stat(filepath.Join(dir, file)); return e == nil }
 	var commands [][]string
 	if exists("go.mod") {
@@ -320,7 +379,7 @@ func verifyCombined(dir string) error {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0")
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Stdout, cmd.Stderr = out, out
 		e := cmd.Start()
 		if e == nil {
 			release := trackWorker(ctx, cmd)

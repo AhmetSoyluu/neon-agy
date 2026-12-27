@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -122,6 +123,33 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 	return o
 }
 
+// Some AGY builds emit the same structured answer in more than one
+// response step. Collapse identical JSON values only. Conflicting, malformed or
+// partially received documents must still fail downstream validation.
+func singleDocument(raw string) string {
+	d := json.NewDecoder(strings.NewReader(raw))
+	var first json.RawMessage
+	if d.Decode(&first) != nil {
+		return raw
+	}
+	for {
+		var next json.RawMessage
+		err := d.Decode(&next)
+		if err == io.EOF {
+			return string(first)
+		}
+		if err != nil {
+			return raw
+		}
+		if !bytes.Equal(first, next) {
+			var x, y any
+			if json.Unmarshal(first, &x) != nil || json.Unmarshal(next, &y) != nil || !reflect.DeepEqual(x, y) {
+				return raw
+			}
+		}
+	}
+}
+
 func (a *App) headless(n int, o Options) Outcome {
 	return a.printTurn(n, o, os.Stdout)
 }
@@ -152,11 +180,12 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	destination := out
 	var finalAnswer string
 	var planDraft bytes.Buffer
-	if o.role == "plan" {
+	structured := o.role == "plan" || o.role == "review"
+	if structured {
 		out = &planDraft
 	}
 	r := scanTurn(pipe, out, os.Stderr, func(e turnEvent) error {
-		if o.role == "plan" && e.Result != nil {
+		if structured && e.Result != nil {
 			finalAnswer = e.Result.Response
 		}
 		if e.Event == "init" && e.ID != "" {
@@ -186,11 +215,12 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	if r.Err != nil {
 		return r
 	}
-	if o.role == "plan" && r.Finished {
+	if structured && r.Finished {
+		finalAnswer = singleDocument(finalAnswer)
 		if !json.Valid([]byte(finalAnswer)) {
 			finalAnswer = planDraft.String()
 		}
-		fmt.Fprint(destination, finalAnswer)
+		fmt.Fprint(destination, singleDocument(finalAnswer))
 	}
 	return a.classifyResult(n, o.Model, r, wait)
 }

@@ -26,7 +26,16 @@ func (a *App) skipTerminalPermissions() bool {
 }
 
 func (a *App) applyTerminalPermissions(o *Options) {
-	o.skipPermissions = !o.Print && !o.normalPermissions && a.skipTerminalPermissions()
+	skip := a.skipTerminalPermissions()
+	if a.project != "" {
+		b, e := a.view()
+		if e != nil || b.Permission == "normal" {
+			skip = false
+		} else if b.Permission == "atla" {
+			skip = true
+		}
+	}
+	o.skipPermissions = !o.Print && !o.normalPermissions && skip
 }
 
 func (a *App) permissionCommand(args []string) error {

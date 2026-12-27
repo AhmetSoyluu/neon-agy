@@ -98,7 +98,7 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 3.0.0 • Windows / Antigravity CLI")
+			fmt.Println("Neon " + currentVersion + " • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -115,6 +115,9 @@ func dispatch(args []string) error {
 	var command string
 	if len(args) > 0 {
 		command = args[0]
+	}
+	if command == "mcp" {
+		return a.mcp(args[1:])
 	}
 	if command != "durum" {
 		acquire := a.sessionLock
@@ -196,6 +199,13 @@ func dispatch(args []string) error {
 		a.project = canonical(a.cwd)
 	}
 	switch command {
+	case "sikistir":
+		return a.compact(args[1:])
+	case "auto", "kuyruk", "gecmis", "geri", "proje", "ozet", "model", "guncelle", "telefon", "gorsel", "denetle", "tahmin":
+		ctx, stop := signal.NotifyContext(lifetime, os.Interrupt)
+		defer stop()
+		lifetime = ctx
+		return a.studioCommand(command, args[1:])
 	case "hafiza", "hafıza":
 		return a.memoryCommand(args[1:])
 	case "checkpoint":
@@ -256,6 +266,20 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
+  neon auto "Görev"           Planla, uzmanlara böl, test et, düzelt ve incele
+  neon kuyruk                 liste, ekle "Görev", baslat, duraklat, devam, iptal ID, kurtar ID, dogrula ID
+  neon gecmis                 Projenin zaman çizelgesi ve değişiklik kimlikleri
+  neon geri ID                Doğrulanmış değişiklik grubunu geri al
+  neon sikistir [geri]        Son boşta olan konuşmayı yedekli sıkıştır
+  neon ozet                   Oturum için kısa proje özeti
+  neon proje                  İzin, hafıza ve otomasyon ayarları
+  neon model "Görev"          Kurulu modellerden öneri al
+  neon tahmin                 Son ölçümlerden tahmini kalan süreyi gör
+  neon denetle                Yerel değişiklikleri bağımsız ajana incelet
+  neon gorsel [KLASÖR]        Yerel index.html sayfasını iki boyutta görüntüle
+  neon telefon                Mobil erişim ve eşleştirme komutları
+  neon mcp                    Claude Code ve Codex için stdio sunucusu
+  neon guncelle               GitHub sürümünü kontrol et
   neon swarm "Görev"          Üç ayrı Git çalışma alanında planla, uygula ve sına
   neon hafiza                 Projenin notlarını, kararlarını ve görevlerini göster
   neon hafiza karar "Not"     Proje hafızasına karar yaz (ekle, gorev, bitti, sil)

@@ -22,6 +22,8 @@ import (
 const slots = 3
 
 type App struct {
+	flow                       *automation
+	specialty                  string
 	root, user, cli, self, cwd string
 	cfg                        Config
 	job                        LiveSession
