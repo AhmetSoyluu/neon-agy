@@ -1411,7 +1411,8 @@ def kontrol_raporu(model):
                       "durum": "tamam" if durum == "hazır" else "uyari", "cozum": "",
                       "ayrinti": f"{durum} · 5 saat {hesap['Short']} · haftalık {hesap['Weekly']}"})
     rapor.append({"ad": "model", "durum": "tamam" if veri["model"] else "uyari", "zorunlu": False,
-                  "ayrinti": model, "cozum": "" if veri["model"] else "Seçilen model listede doğrulanamadı."})
+                  "ayrinti": veri.get("resolved_model") or model,
+                  "cozum": "" if veri["model"] else "Seçilen model listede doğrulanamadı."})
     return rapor
 
 

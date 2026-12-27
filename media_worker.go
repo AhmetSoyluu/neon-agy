@@ -11,9 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
+
+const defaultMediaModel = "gemini-4-neon-high"
 
 // Python handles FFmpeg and reporting. Only Neon selects a profile and runs
 // Antigravity. Neither Python nor the Claude skill receives account data.
@@ -45,6 +48,43 @@ type readWindow struct {
 var geminiID = regexp.MustCompile("^gemini-[a-z0-9.-]{1,80}$")
 var mediaFileName = regexp.MustCompile("^(girdi[.](mp4|m4a|mp3|wav)|dilim-[0-9]{2,4}[.]mp4|kulak[.]wav)$")
 
+func resolveCatalogModel(catalog, requested string) (string, bool) {
+	var models []string
+	for _, line := range strings.Split(catalog, "\n") {
+		if cols := strings.Fields(line); len(cols) > 0 && geminiID.MatchString(cols[0]) {
+			models = append(models, cols[0])
+		}
+	}
+	fallback := requested
+	if fallback == "" || fallback == "auto" {
+		fallback = defaultMediaModel
+	}
+	if len(models) == 0 {
+		return fallback, false
+	}
+	if requested != "" && requested != "auto" && slices.Contains(models, requested) {
+		return requested, true
+	}
+	if requested == "auto" || requested == defaultMediaModel {
+		if best := chooseModel(catalog, "mimari"); geminiID.MatchString(best) && slices.Contains(models, best) {
+			return best, true
+		}
+		return models[0], true
+	}
+	return requested, false
+}
+
+func (a *App) resolveMediaModel(slot int, requested string) (string, bool) {
+	if slot == 0 {
+		return resolveCatalogModel("", requested)
+	}
+	out, e := a.query(slot, "models")
+	if e != nil {
+		return resolveCatalogModel("", requested)
+	}
+	return resolveCatalogModel(string(out), requested)
+}
+
 func mediaWorker(args []string) error {
 	self, err := os.Executable()
 	if err != nil || !strings.EqualFold(os.Getenv("NEON_KG_EXE"), self) || len(args) != 1 {
@@ -56,7 +96,7 @@ func mediaWorker(args []string) error {
 	var req mediaRequest
 	dec := json.NewDecoder(io.LimitReader(os.Stdin, 96<<10))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || !geminiID.MatchString(req.Model) {
+	if dec.Decode(&req) != nil || (req.Model != "auto" && !geminiID.MatchString(req.Model)) {
 		return errors.New("geçerli bir Gemini modeli seçin")
 	}
 	a, err := openApp()
@@ -79,6 +119,19 @@ func mediaWorker(args []string) error {
 	defer unlock()
 	if err = a.load(); err != nil {
 		return err
+	}
+	if req.Model == "auto" {
+		slot := a.cfg.Active
+		if slot < 1 || slot > slots || a.cfg.IDs[slot-1] == "" {
+			slot = 0
+			for i, id := range a.cfg.IDs {
+				if id != "" {
+					slot = i + 1
+					break
+				}
+			}
+		}
+		req.Model, _ = a.resolveMediaModel(slot, "auto")
 	}
 	dir, err := req.stage()
 	if err != nil {
@@ -113,18 +166,8 @@ func (a *App) mediaStatus(model string) error {
 			ready = i + 1
 		}
 	}
-	found := false
-	if ready != 0 {
-		if out, e := a.query(ready, "models"); e == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				if cols := strings.Fields(line); len(cols) > 0 && cols[0] == model {
-					found = true
-					break
-				}
-			}
-		}
-	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"accounts": all, "active": a.cfg.Active, "automatic": !a.cfg.Manual, "ready": ready, "model": found})
+	resolved, found := a.resolveMediaModel(ready, model)
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"accounts": all, "active": a.cfg.Active, "automatic": !a.cfg.Manual, "ready": ready, "model": found, "resolved_model": resolved})
 }
 
 // Stage one generated slice or short input. No other slices, project files,

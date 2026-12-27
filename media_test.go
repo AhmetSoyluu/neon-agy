@@ -272,3 +272,26 @@ func TestClaudeYouTubeCustomizedSkill(t *testing.T) {
 		t.Fatal("custom instructions changed")
 	}
 }
+
+func TestResolveCatalogModel(t *testing.T) {
+	defaultCat := "gemini-4-neon-low Low\ngemini-4-neon-high High\n"
+	if got, ok := resolveCatalogModel(defaultCat, "auto"); !ok || got != defaultMediaModel {
+		t.Fatalf("auto with default catalog = (%q, %v)", got, ok)
+	}
+	if got, ok := resolveCatalogModel(defaultCat, defaultMediaModel); !ok || got != defaultMediaModel {
+		t.Fatalf("default requested = (%q, %v)", got, ok)
+	}
+	renamedCat := "gemini-4.5-pro-low Low\ngemini-4.5-pro-high High\n"
+	if got, ok := resolveCatalogModel(renamedCat, "auto"); !ok || got != "gemini-4.5-pro-high" {
+		t.Fatalf("auto renamed fallback = (%q, %v)", got, ok)
+	}
+	if got, ok := resolveCatalogModel(renamedCat, defaultMediaModel); !ok || got != "gemini-4.5-pro-high" {
+		t.Fatalf("default renamed fallback = (%q, %v)", got, ok)
+	}
+	if got, ok := resolveCatalogModel(renamedCat, "gemini-9-unknown"); ok || got != "gemini-9-unknown" {
+		t.Fatalf("explicit unknown = (%q, %v)", got, ok)
+	}
+	if got, ok := resolveCatalogModel("", "auto"); ok || got != defaultMediaModel {
+		t.Fatalf("empty catalog auto = (%q, %v)", got, ok)
+	}
+}

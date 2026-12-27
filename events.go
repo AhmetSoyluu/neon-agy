@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -150,20 +151,53 @@ func (a *App) trustedHere(n int) bool {
 	return false
 }
 
-func hookData() []byte {
-	data, _ := json.MarshalIndent(map[string]any{"neon-agy-stop": map[string]any{
+const neonHookKey = "neon-agy-stop"
+
+func neonHookSpec() map[string]any {
+	return map[string]any{
 		"SessionStart": []any{map[string]any{"type": "command", "command": command("_memory"), "timeout": 5}},
 		"PreToolUse":   []any{map[string]any{"matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content)$", "hooks": []any{map[string]any{"type": "command", "command": command("_write"), "timeout": 8}}}},
 		"Stop":         []any{map[string]any{"type": "command", "command": command("_stop"), "timeout": 5}},
-	}}, "", "  ")
+	}
+}
+
+func hookData() []byte {
+	data, _ := json.MarshalIndent(map[string]any{neonHookKey: neonHookSpec()}, "", "  ")
 	return data
 }
 
-// A passive hook is scoped to children with NEON_AGY_RUN. Do not merge or
-// overwrite user hooks. If a file exists, the per-session status line still
-// works and a quota error must be confirmed with agy usage.
+func parseHookObject(raw []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var doc map[string]json.RawMessage
+	if dec.Decode(&doc) != nil || doc == nil {
+		return nil, false
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		return nil, false
+	}
+	return doc, true
+}
+
+func sameHookJSON(a, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func (a *App) hookMergedPath(n int) string {
+	return filepath.Join(a.root, fmt.Sprintf("hook-merged-%d", n))
+}
+
+// Merge only the neon-agy-stop key into an existing user hooks.json object so
+// user hooks stay intact while Neon memory, file locking and Stop stay active.
+// If hooks.json is invalid JSON or defines a conflicting neon-agy-stop key,
+// leave it untouched and fail open.
 func (a *App) installHook(n int) (func(), bool) {
 	path := filepath.Join(a.home(n), ".gemini", "config", "hooks.json")
+	flagPath := a.hookMergedPath(n)
 	noop := func() {}
 	edit := hookEditBase + uint32(n)
 	users := hookUserBase + uint32(n)
@@ -175,19 +209,46 @@ func (a *App) installHook(n int) (func(), bool) {
 	if os.MkdirAll(filepath.Dir(path), 0700) != nil {
 		return noop, false
 	}
-	data := hookData()
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
+	specBytes, _ := json.Marshal(neonHookSpec())
+	info, statErr := os.Lstat(path)
+	if errors.Is(statErr, os.ErrNotExist) {
+		_ = os.Remove(flagPath)
+		data := hookData()
+		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if openErr != nil {
+			return noop, false
+		}
 		_, err = f.Write(data)
 		closeErr := f.Close()
 		if err != nil || closeErr != nil {
 			return noop, false
 		}
-	} else {
+	} else if statErr == nil && info.Mode().IsRegular() && info.Size() <= 512<<10 {
 		old, readErr := os.ReadFile(path)
-		if readErr != nil || !bytes.Equal(old, data) {
+		if readErr != nil {
 			return noop, false
 		}
+		doc, ok := parseHookObject(old)
+		if !ok {
+			return noop, false
+		}
+		if existing, has := doc[neonHookKey]; has {
+			if !sameHookJSON(existing, specBytes) {
+				return noop, false
+			}
+		} else {
+			if atomicWrite(flagPath, []byte("1")) != nil {
+				return noop, false
+			}
+			doc[neonHookKey] = specBytes
+			merged, mErr := json.MarshalIndent(doc, "", "  ")
+			if mErr != nil || atomicWrite(path, merged) != nil {
+				_ = os.Remove(flagPath)
+				return noop, false
+			}
+		}
+	} else {
+		return noop, false
 	}
 	// Every terminal using this profile holds a shared range. Removing
 	// the hook requires exclusive access while new installers are blocked.
@@ -207,9 +268,35 @@ func (a *App) installHook(n int) (func(), bool) {
 			return
 		}
 		defer last()
+		curInfo, err := os.Lstat(path)
+		if err != nil || !curInfo.Mode().IsRegular() {
+			_ = os.Remove(flagPath)
+			return
+		}
 		current, err := os.ReadFile(path)
-		if err == nil && bytes.Equal(current, data) {
+		if err != nil {
+			_ = os.Remove(flagPath)
+			return
+		}
+		doc, ok := parseHookObject(current)
+		if !ok {
+			_ = os.Remove(flagPath)
+			return
+		}
+		existing, has := doc[neonHookKey]
+		if !has || !sameHookJSON(existing, specBytes) {
+			_ = os.Remove(flagPath)
+			return
+		}
+		delete(doc, neonHookKey)
+		_, flagErr := os.Lstat(flagPath)
+		_ = os.Remove(flagPath)
+		if len(doc) == 0 && errors.Is(flagErr, os.ErrNotExist) {
 			_ = os.Remove(path)
+			return
+		}
+		if restored, mErr := json.MarshalIndent(doc, "", "  "); mErr == nil {
+			_ = atomicWrite(path, restored)
 		}
 	}, true
 }

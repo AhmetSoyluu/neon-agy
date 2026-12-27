@@ -161,11 +161,61 @@ func TestHookDoesNotReplaceUserFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup()
-	if _, ok = a.installHook(1); ok {
-		t.Fatal("overwritten user config")
-	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != "{}" {
-		t.Fatal("deleted user config")
+		t.Fatal("mid-session replacement modified")
+	}
+
+	// Pre-existing empty object survives parallel sessions and restores to {}.
+	c1, ok := a.installHook(1)
+	if !ok {
+		t.Fatal("merge into empty object failed")
+	}
+	c2, ok := a.installHook(1)
+	if !ok {
+		t.Fatal("second session hook join failed")
+	}
+	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), neonHookKey) {
+		t.Fatal("missing neon hook key after merge:", string(b), err)
+	}
+	c1()
+	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), neonHookKey) {
+		t.Fatal("removed hook while second session active")
+	}
+	c2()
+	if b, err := os.ReadFile(p); err != nil || strings.TrimSpace(string(b)) != "{}" {
+		t.Fatalf("did not restore pre-existing {}: %q (%v)", string(b), err)
+	}
+
+	// Pre-existing user hook stays intact while Neon hook is active and after last exit.
+	userDoc := `{"user-lint":{"PostToolUse":[{"command":"lint"}]}}`
+	if err := os.WriteFile(p, []byte(userDoc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c1, ok = a.installHook(1)
+	if !ok {
+		t.Fatal("merge alongside user hook failed")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil || !strings.Contains(string(b), "user-lint") || !strings.Contains(string(b), neonHookKey) {
+		t.Fatal("user hook lost during merge:", string(b), err)
+	}
+	c1()
+	b, err = os.ReadFile(p)
+	if err != nil || !sameHookJSON(b, []byte(userDoc)) {
+		t.Fatalf("user hook not restored: %s (%v)", string(b), err)
+	}
+
+	// Malformed JSON and conflicting neon-agy-stop fail open untouched.
+	for _, bad := range []string{"{bad", `{"neon-agy-stop":{"Stop":[]}}`} {
+		if err := os.WriteFile(p, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok = a.installHook(1); ok {
+			t.Fatalf("accepted bad/conflicting hooks.json: %s", bad)
+		}
+		if got, err := os.ReadFile(p); err != nil || string(got) != bad {
+			t.Fatalf("modified bad/conflicting hooks.json: %q (%v)", string(got), err)
+		}
 	}
 }
 
