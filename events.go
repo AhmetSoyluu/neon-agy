@@ -28,6 +28,7 @@ type Event struct {
 }
 
 type Stop struct {
+	Transient                               bool
 	ID                                      string
 	Model                                   string
 	Idle, Error, Quota, Ambiguous, Canceled bool
@@ -46,7 +47,7 @@ func parseStop(r io.Reader) (Stop, error) {
 		return Stop{}, errors.New("alt konuşma")
 	}
 	failed := s.TerminationReason == "ERROR" || s.TerminationReason == "QUOTA_EXHAUSTED"
-	return Stop{When: time.Now().UnixNano(), Canceled: strings.Contains(strings.ToUpper(s.TerminationReason), "CANCEL"), ID: s.ConversationID, Model: s.ModelName, Idle: s.FullyIdle, Error: failed,
+	return Stop{Transient: failed && transientFailure(s.Error), When: time.Now().UnixNano(), Canceled: strings.Contains(strings.ToUpper(s.TerminationReason), "CANCEL"), ID: s.ConversationID, Model: s.ModelName, Idle: s.FullyIdle, Error: failed,
 		Quota:     failed && (quotaError(s.Error, false) || s.TerminationReason == "QUOTA_EXHAUSTED"),
 		Ambiguous: failed && (s.Error == "" || quotaError(s.Error, true))}, nil
 }
@@ -68,6 +69,10 @@ func (e Event) busy() bool {
 func helper(action string) {
 	dir := os.Getenv("NEON_AGY_RUN")
 	if dir == "" || !strings.EqualFold(filepath.Dir(dir), filepath.Join(os.Getenv("LOCALAPPDATA"), "NeonAgy")) || !strings.HasPrefix(filepath.Base(dir), "turn-") {
+		return
+	}
+	if action == "_memory" || action == "_write" {
+		projectHelper(action)
 		return
 	}
 	var data []byte
@@ -135,7 +140,9 @@ func (a *App) trustedHere(n int) bool {
 
 func hookData() []byte {
 	data, _ := json.MarshalIndent(map[string]any{"neon-agy-stop": map[string]any{
-		"Stop": []any{map[string]any{"type": "command", "command": command("_stop"), "timeout": 5}},
+		"SessionStart": []any{map[string]any{"type": "command", "command": command("_memory"), "timeout": 5}},
+		"PreToolUse":   []any{map[string]any{"matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content)$", "hooks": []any{map[string]any{"type": "command", "command": command("_write"), "timeout": 8}}}},
+		"Stop":         []any{map[string]any{"type": "command", "command": command("_stop"), "timeout": 5}},
 	}}, "", "  ")
 	return data
 }

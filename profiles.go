@@ -25,6 +25,7 @@ type App struct {
 	root, user, cli, self, cwd string
 	cfg                        Config
 	job                        LiveSession
+	project                    string
 }
 
 type Config struct {
@@ -262,7 +263,7 @@ func (a *App) env(n int) []string {
 	env := slices.DeleteFunc(os.Environ(), func(s string) bool {
 		k, _, _ := strings.Cut(s, "=")
 		switch strings.ToUpper(k) {
-		case "HOME", "USERPROFILE", "AGY_ADC_AUTH", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_CLI_DISABLE_AUTO_UPDATE", "NEON_AGY_RUN", "NEON_AGY_EXE", "NEON_AGY_SLOT", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE":
+		case "HOME", "USERPROFILE", "AGY_ADC_AUTH", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_CLI_DISABLE_AUTO_UPDATE", "NEON_AGY_RUN", "NEON_JOB_KEY", "NEON_AGY_EXE", "NEON_AGY_SLOT", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE":
 			return true
 		}
 		return false

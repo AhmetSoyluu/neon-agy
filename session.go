@@ -18,12 +18,15 @@ const resumeMessage = "Önceki tur kota nedeniyle kesildi. Son kullanıcı iste�
 var conversationID = regexp.MustCompile("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
 
 type Options struct {
-	lease                              *conversationLease
-	sameTrustedFolder                  bool
-	normalPermissions, skipPermissions bool
-	ID, Model, Prompt                  string
-	Args                               []string
-	Print, Continue, Pending           bool
+	role                                     string
+	waitQuota, noWait, noCheckpoint, noRetry bool
+	interrupt                                <-chan struct{}
+	lease                                    *conversationLease
+	sameTrustedFolder                        bool
+	normalPermissions, skipPermissions       bool
+	ID, Model, Prompt                        string
+	Args                                     []string
+	Print, Continue, Pending                 bool
 }
 
 func options(argv []string) (Options, error) {
@@ -33,6 +36,14 @@ func options(argv []string) (Options, error) {
 		key := args[0]
 		args = args[1:]
 		switch key {
+		case "--bekle":
+			o.waitQuota = true
+		case "--bekleme":
+			o.noWait = true
+		case "--checkpoint-yok":
+			o.noCheckpoint = true
+		case "--tekrar-yok":
+			o.noRetry = true
 		case "--onayli":
 			o.normalPermissions = true
 		case "devam", "-c", "--continue":
@@ -70,6 +81,12 @@ func options(argv []string) (Options, error) {
 	}
 	if o.ID != "" && o.Continue {
 		return o, errors.New("tek bir devam seçeneği kullanın")
+	}
+	if o.waitQuota && o.noWait {
+		return o, errors.New("tek bir bekleme seçeneği kullanın")
+	}
+	if !o.Print && !o.noWait {
+		o.waitQuota = true
 	}
 	return o, nil
 }
@@ -156,6 +173,7 @@ func (a *App) saved(id string) bool {
 }
 
 type Outcome struct {
+	Transient, Crash, Tool           bool
 	ID, Model, Message               string
 	Quota, Input, Progress, Finished bool
 	Mode                             string
@@ -215,6 +233,9 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 	if o.Print {
 		kind = "print"
 	}
+	if o.role != "" {
+		kind = o.role
+	}
 	done, err := a.startJob(kind, o.Model)
 	if err != nil {
 		return err
@@ -233,7 +254,7 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		if err := lifetime.Err(); err != nil {
 			return err
 		}
-		n, err := a.nextSlot(&pool, o.Model, inspect)
+		n, err := a.chooseWithWait(&pool, o, inspect)
 		if err != nil {
 			if a.cfg.Manual {
 				err = fmt.Errorf("otomatik geçiş kapalı. neon panel ile hesap seçebilirsiniz. %w", err)
@@ -260,7 +281,7 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 		} else {
 			a.progress("opening", o.Model)
 		}
-		result := run(n, o)
+		result := a.runRecoverable(n, o, run)
 		if err := lifetime.Err(); err != nil {
 			return err
 		}
@@ -289,13 +310,15 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			}
 			pending := result.Quota && (result.Input || result.Progress || o.Pending)
 			b := Bookmark{o.ID, o.Model, pending}
-			if pending && !a.preferences().NoBackup {
+			if pending && o.role == "" && !a.preferences().NoBackup {
 				if e := a.backup(b, result.Sandbox || slices.Contains(o.Args, "--sandbox")); e != nil {
 					fmt.Fprintln(os.Stderr, "  Neon • Ek yedek oluşturulamadı. CLI kaydı kullanılacak.", e)
 				}
 			}
-			if err := a.bookmark(b); err != nil {
-				return err
+			if o.role == "" {
+				if err := a.bookmark(b); err != nil {
+					return err
+				}
 			}
 		}
 		if !result.Quota {

@@ -236,6 +236,24 @@ test('names and paths remain plain text and the terminal receives no command str
   assert.deepEqual(Object.keys(calls.at(-1)).sort(), ['Action', 'Value']);
 });
 
+test('swarm worktree roles and wait states are visible', async (t) => {
+  const run = {
+    Key: '12345678',
+    Kind: 'swarm',
+    Project: 'C:\\x\\agent-2',
+    MemoryDir: 'C:\\Demo',
+    Phase: 'waiting',
+    Slot: 0,
+    Started: Date.now(),
+  };
+  const { get } = await panel(t, {
+    state: { Sessions: [run, { ...run, Key: '999999', Kind: 'plan', Phase: 'recovering' }] },
+  });
+  for (const expected of ['Demo', 'Ajan 2', 'Planlama', 'Kota bekliyor', 'Yeniden bağlanıyor']) {
+    assert.ok(get('#sessions').textContent.includes(expected), expected);
+  }
+});
+
 test('empty setup and canceled folder picker never start the terminal', async (t) => {
   const { get } = await panel(t, { state: { Bound: [false, false, false] } });
   assert.equal(get('#count').textContent, '0 / 3');

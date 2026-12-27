@@ -19,12 +19,13 @@ import (
 // Console relays a single real keyboard to whichever local agy process owns
 // the foreground turn. Its stdin reader is never duplicated during failover.
 type Console struct {
-	mu      sync.Mutex
-	target  *os.File
-	raw     *term.State
-	outMode uint32
-	lastKey time.Time
-	eof     bool
+	mu        sync.Mutex
+	target    *os.File
+	interrupt chan struct{}
+	raw       *term.State
+	outMode   uint32
+	lastKey   time.Time
+	eof       bool
 }
 
 func terminalSize() windows.Coord {
@@ -36,7 +37,7 @@ func terminalSize() windows.Coord {
 }
 
 func startConsole() (*Console, error) {
-	c := &Console{}
+	c := &Console{interrupt: make(chan struct{}, 1)}
 	in, out := int(os.Stdin.Fd()), windows.Handle(os.Stdout.Fd())
 	if !term.IsTerminal(in) || windows.GetConsoleMode(out, &c.outMode) != nil {
 		return nil, errors.New("etkileşimli mod için Windows Terminal açın veya neon -p \"isteğiniz\" kullanın")
@@ -55,6 +56,12 @@ func startConsole() (*Console, error) {
 		for {
 			n, err := os.Stdin.Read(buf)
 			c.mu.Lock()
+			if n > 0 && c.target == nil && slices.Contains(buf[:n], byte(3)) {
+				select {
+				case c.interrupt <- struct{}{}:
+				default:
+				}
+			}
 			if n > 0 && c.target != nil {
 				c.lastKey = time.Now()
 				_, _ = c.target.Write(buf[:n])

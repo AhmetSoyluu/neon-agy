@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -67,6 +69,7 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 				o.Input = true
 			case "tool":
 				o.Progress = true
+				o.Tool = true
 				if event.Step.State == "ACTIVE" && event.Step.Tool != "" {
 					fmt.Fprintf(progress, "  ↳ %s\n", event.Step.Tool)
 				}
@@ -120,8 +123,22 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 }
 
 func (a *App) headless(n int, o Options) Outcome {
+	return a.printTurn(n, o, os.Stdout)
+}
+
+func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
+	dir, err := os.MkdirTemp(a.root, "turn-")
+	if err != nil {
+		return Outcome{Err: err}
+	}
+	defer func() { _ = os.Remove(filepath.Join(dir, "_stop.json")); _ = os.Remove(dir) }()
+	release, hooked := a.installHook(n)
+	defer release()
+	if !hooked {
+		fmt.Fprintln(os.Stderr, "  Neon • Özel hooks.json korundu. Hafıza ve dosya koruma kancaları devre dışı.")
+	}
 	cmd := exec.Command(a.cli, o.cliArgs("{\"useG1Credits\":false}")...)
-	cmd.Env = a.env(n)
+	cmd.Env = append(a.env(n), "NEON_JOB_KEY="+a.job.Key, "NEON_AGY_RUN="+dir, "NEON_AGY_EXE="+a.self, "NEON_AGY_SLOT="+strconv.Itoa(n))
 	cmd.Dir = a.cwd
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -132,7 +149,16 @@ func (a *App) headless(n int, o Options) Outcome {
 		return Outcome{Err: err}
 	}
 	defer trackWorker(lifetime, cmd)()
-	r := scanTurn(pipe, os.Stdout, os.Stderr, func(e turnEvent) error {
+	destination := out
+	var finalAnswer string
+	var planDraft bytes.Buffer
+	if o.role == "plan" {
+		out = &planDraft
+	}
+	r := scanTurn(pipe, out, os.Stderr, func(e turnEvent) error {
+		if o.role == "plan" && e.Result != nil {
+			finalAnswer = e.Result.Response
+		}
 		if e.Event == "init" && e.ID != "" {
 			if o.ID != "" && !strings.EqualFold(o.ID, e.ID) {
 				return errors.New("beklenmeyen konuşma kimliği")
@@ -140,7 +166,7 @@ func (a *App) headless(n int, o Options) Outcome {
 			if err := o.lease.claim(e.ID); err != nil {
 				return err
 			}
-			if a.saved(e.ID) && !o.Pending {
+			if o.role == "" && a.saved(e.ID) && !o.Pending {
 				_ = a.bookmark(Bookmark{ID: e.ID, Model: o.Model})
 			}
 		}
@@ -160,6 +186,12 @@ func (a *App) headless(n int, o Options) Outcome {
 	if r.Err != nil {
 		return r
 	}
+	if o.role == "plan" && r.Finished {
+		if !json.Valid([]byte(finalAnswer)) {
+			finalAnswer = planDraft.String()
+		}
+		fmt.Fprint(destination, finalAnswer)
+	}
 	return a.classifyResult(n, o.Model, r, wait)
 }
 
@@ -173,6 +205,9 @@ func (a *App) classifyResult(n int, model string, r Outcome, wait error) Outcome
 		}
 		if quotaError(r.Message, confirmed) {
 			r.Quota = true
+		} else if transientFailure(r.Message) {
+			r.Transient = true
+			r.Err = errors.New(r.Message)
 		} else {
 			r.Err = errors.New(r.Message)
 		}

@@ -275,6 +275,9 @@
     idle: 'Hazır',
     error: 'Hata',
     switching: 'Hesap değişiyor',
+    waiting: 'Kota bekliyor',
+    merging: 'Birleştiriliyor',
+    recovering: 'Yeniden bağlanıyor',
   };
   const projectTitle = (path) => path?.split(/[\\/]/).filter(Boolean).pop() || path || 'Proje';
   function drawSessions() {
@@ -282,20 +285,33 @@
     $('liveCount').textContent = all.length ? all.length + ' oturum' : 'Oturumlar';
     const rows = all
       .map((job) => {
-        const title = job.Kind === 'media' ? 'Kulak ve Göz' : projectTitle(job.Project);
-        const type = job.Kind === 'print' ? 'Tek tur' : job.Kind === 'media' ? 'Medya' : 'Terminal';
+        const swarm = job.Kind === 'swarm' || job.Kind === 'plan';
+        const title =
+          job.Kind === 'media' ? 'Kulak ve Göz' : projectTitle((swarm && job.MemoryDir) || job.Project);
+        const type =
+          job.Kind === 'merge'
+            ? 'Swarm'
+            : swarm
+              ? job.Kind === 'plan'
+                ? 'Planlama'
+                : 'Ajan ' + projectTitle(job.Project).split('-').pop()
+              : job.Kind === 'print'
+                ? 'Tek tur'
+                : job.Kind === 'media'
+                  ? 'Medya'
+                  : 'Terminal';
         const tone =
           job.Phase === 'error'
             ? 'dangerText'
-            : ['checking', 'review', 'switching', 'auth'].includes(job.Phase)
+            : ['checking', 'review', 'switching', 'auth', 'waiting', 'recovering'].includes(job.Phase)
               ? 'pendingText'
               : job.Phase === 'idle'
                 ? 'quietText'
                 : '';
         return `<div class="job">
         <i>${icon(job.Kind === 'media' ? 'layers' : 'terminal')}</i>
-        <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${type} · ${esc(job.Key.slice(0, 6))}</small></div>
-        <div><strong>${job.Slot ? esc(name(job.Slot)) : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
+        <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${esc(type)} · ${esc(job.Key.slice(0, 6))}</small></div>
+        <div><strong>${job.Slot ? esc(name(job.Slot)) : job.Phase === 'waiting' ? 'Tüm hesaplar dolu' : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
         <span class="jobState ${tone}">${esc(phaseLabel[job.Phase] || 'Bağlı')}</span>
         <time title="Başlangıç">${esc(new Date(job.Started).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }))}</time>
       </div>`;

@@ -89,6 +89,49 @@ Neon, seçili dosyaya ait okuma işlemi tamamlanmamışsa veya farklı bir araç
 - **Ayarlar** bölümünde güncelleme sıklığını elle, 30 saniye, 1, 2 veya 5 dakika olarak seçebilirsiniz. Varsayılan süre bir dakikadır. Panel kapandığında periyodik sorgular durur.
 - **Son etkinlikler** son 40 hesap işlemini gösterir. **Antigravity CLI** satırından son beş proje arasından seçim yapabilir, yeni bir terminal açabilir veya kayıtlı konuşmaya dönebilirsiniz.
 
+## Neon 3.0 ile paralel çalışma
+
+Normal kullanım için proje klasöründe `neon` yazın. Bağımsız üç ajanı aynı geliştirme işi üzerinde çalıştırmak için en az bir commit içeren, güvendiğiniz bir Git projesinde aşağıdaki örneklerden birini kullanın.
+
+```powershell
+neon swarm "Ürün aramasına kategori filtresi ve test ekle"
+neon swarm "Arayüzü güncelle" "API filtresini yaz" "Filtre testlerini ekle"
+```
+
+Tek istek verildiğinde bir planlama turu işi üçe böler. Üç ayrı istek verildiğinde planlama atlanır. Her iki kullanımda da üç ajan eşzamanlı çalışır ve model kotası kullanır. Hesaplar otomatik geçiş ve yük dağıtımı ayarlarına göre seçilir. Her ajan ayrı bir Git çalışma kopyası kullanır. Ajanların işi dosya düzenleme modunda, `--sandbox` ile başlar. Panelde projenin altındaki ajanları ve bekleme durumlarını görebilirsiniz.
+
+Aynı dosyaya iki ajan yazarsa, normal Neon oturumunun ayırdığı dosyaya dokunulursa, ana proje değişirse veya testler başarısız olursa sonuçlar asıl projeye uygulanmaz. İnceleme kopyalarının konumu terminalde gösterilir. Başarı durumunda birleşik yama çalışma klasörüne uygulanır. Kullanıcının dalına commit atılmaz, GitHub’a gönderim yapılmaz. Git’in izlemediği dosyalar, bağımlılık klasörleri ve yerel ortam ayarları ajanlara kopyalanmaz.
+
+Birleştirme her zaman Git yama ve boşluk kontrollerinden geçer. Proje köküne göre Go, Cargo, npm veya pytest testleri çalıştırılabilir. Bir test komutu bulunamazsa bu durum bildirilir ve yalnızca Git kontrolleri yapılır. Testler bilgisayarınızda çalışır. Git çalışma kopyaları dosya ayrımı sağlar, işletim sistemi güvenlik sınırı sağlamaz. Sonuçları `git status` ve `git diff` ile kontrol edin.
+
+### Proje hafızası
+
+```powershell
+neon hafiza karar "API yanıtları UTC tarih kullanır"
+neon hafiza gorev "Filtre için hata durumlarını sınayacağız"
+neon hafiza ekle "Testler tests dizininde"
+neon hafiza
+neon hafiza bitti 2
+neon hafiza sil 3
+```
+
+Notlar Git köküne, Git yoksa geçerli klasöre göre ayrılır. Yerel Windows hesabıyla şifrelenerek `%LOCALAPPDATA%\NeonAgy\memory` altında saklanır. Neon yeni konuşmaya bilinen proje dosyalarının adlarını ve kaydettiğiniz notları eklemek için [Antigravity CLI’ın SessionStart kancasını](https://antigravity.google/docs/hooks/?tab=cli) kullanır. Notlar model bağlamına girebilir. Şifre, anahtar veya paylaşılmaması gereken veri eklemeyin. Tüm sohbetlerden otomatik karar çıkarılmaz.
+
+### Çakışma koruması ve Git kontrol noktaları
+
+Neon, `PreToolUse` ile desteklenen dosya yazma ve düzenleme araçları için yolu oturuma ayırır. Başka bir Neon oturumu aynı yola yazmak isterse işlem reddedilir. Oturum kapanınca veya çöktüğünde kilit bırakılır. Kabuk komutları, başka uygulamalar ve özel araçlar bu kilidi kullanmaz. Kendi `hooks.json` dosyanız varsa Neon onu değiştirmez. Bu durumda hafıza aktarımı ve dosya kancaları devreye girmez. Kancaların çalışması CLI sürümüne ve çalışma alanı güven ayarlarına bağlıdır.
+
+Git projelerinde terminal açılışında ve Swarm öncesinde izlenen dosyalar için yerel `refs/neon/checkpoints/` kaydı oluşturulur. Git’in izlemediği dosyalar ve kaydedilmemiş editör içeriği kapsam dışıdır. Kontrol noktası izlenen özel dosyaları da içerebilir. Normal bir oturumda bunu atlamak için `neon --checkpoint-yok` kullanın.
+
+| Komut | İşlev |
+|---|---|
+| `neon checkpoint` | Anlık bir kontrol noktası alır. |
+| `neon checkpoint liste` | Yerel kayıtları gösterir. |
+| `neon checkpoint ac KİMLİK` | Kayıtlı sürümü ayrı bir klasörde açar ve asıl projeyi korur. |
+| `neon --bekleme` | Tüm hesapların kotası bittiğinde beklemeden çıkar. |
+| `neon -p "İstek" --bekle` | Tek turluk komutta kota beklemeyi açar. |
+| `neon --tekrar-yok` | Geçici bağlantı ve çökme kurtarmasını kapatır. |
+
 ## Oturum merkezi ve yük dağıtımı
 
 `neon panel` içindeki **Oturumlar** düğmesi canlı listeye götürür. Her satırda proje, oturum kimliğinin ilk altı karakteri, kullanılan hesap, model, başlangıç saati ve CLI’ın son bildirdiği durum görünür. Liste yaklaşık üç saniyede bir yerel kayıttan yenilenir. Hazır bekleyen terminaller de açık oturum sayılır. Terminal beklenmedik biçimde kapanırsa Windows oturuma ait tanıtıcıyı bırakır ve liste bir sonraki kontrolde temizlenir.
@@ -175,8 +218,8 @@ Neon her çalıştırmada aday hesabın kimliğini `agy login --status`, o model
 Görev sırasında kota hatası oluşursa Neon, CLI’ın konuşma kimliğini kaydeder. Etkileşimli ekranda çalışan araçların ve arka plan işlerinin bitmesini gözetir. İlk CLI’ı `/exit` ile kapatır. Sonraki hesapta aynı klasör, konuşma ve seçili modelle CLI’ı yeniden açar. Son kullanıcı isteğini kontrol ederek sürdürmesini, tamamlanmış işleri yinelememesini ve belirsiz dış işlemler için onay istemesini söyler. Bir proje için verdiğiniz klasör onayı yalnızca aynı klasördeki otomatik geçişte o oturum boyunca taşınır.
 
 - Bir yanıtın içinde “kota doldu” yazması geçiş başlatmaz. Genel bir `429` hatasında ayrıca tükenmiş kota doğrulaması aranır.
-- Bütün bağlı hesaplar doluysa uygulama durur. Bildirilen bir yenilenme zamanı varsa gösterir. Kota yenilendiğinde aynı klasörde `neon devam` çalıştırın.
-- Önceden işlemler yapılmış ve konuşma kaydı bulunamamışsa Neon ilk isteği yeniden göndermez. Bağlantı kopması veya izin reddi gibi hatalarda otomatik tekrar yapmaz.
+- Tüm uygun hesapların kotası doluysa etkileşimli terminal ve Swarm ilk yenilenme zamanına kadar bekler. Zaman belli değilse kısa bir beklemeden sonra kotayı yeniden kontrol eder. Ctrl+C ile durdurabilirsiniz. `neon -p` varsayılan olarak beklemez.
+- Önceden işlemler yapılmış ve konuşma kaydı bulunamamışsa Neon ilk isteği yeniden göndermez. Bilinen geçici bağlantı hatalarında kayıtlı konuşma en fazla iki kez yeniden açılır. Çöken etkileşimli oturum mesaj gönderilmeden açılır. Kayıtsız işler, izin hataları ve kısmi araç çıktısı olan tek turluk istekler otomatik tekrarlanmaz.
 - Bir dış işlemin kesin olarak yalnızca bir kez gerçekleşmesi garanti edilemez. Özellikle yayınlama, ödeme ve gönderim adımlarında sonuçları kontrol edin.
 - CLI’ın ek AI kredilerini otomatik kullanması Neon oturumlarında `useG1Credits=false` ile kapalı başlar. Bir planın hakkı başka hesaba aktarılmaz. Kalan kota ortalaması eşit ağırlıklı bir yüzdedir. Prompt veya token sayısını göstermez.
 

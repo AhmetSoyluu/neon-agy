@@ -25,7 +25,7 @@ func (a *App) interactive(c *Console, n int, o Options) Outcome {
 	if !hooked {
 		fmt.Fprintln(os.Stderr, "  Özel hooks.json korunuyor. Geçiş için CLI hata durumu ve kota birlikte kontrol edilecek.")
 	}
-	env := append(a.env(n), "NEON_AGY_RUN="+dir, "NEON_AGY_EXE="+a.self, "NEON_AGY_SLOT="+strconv.Itoa(n))
+	env := append(a.env(n), "NEON_JOB_KEY="+a.job.Key, "NEON_AGY_RUN="+dir, "NEON_AGY_EXE="+a.self, "NEON_AGY_SLOT="+strconv.Itoa(n))
 	settings := liveSettings()
 	if o.sameTrustedFolder {
 		settings = liveSettings(a.cwd)
@@ -74,7 +74,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 	defer ticker.Stop()
 	var e Event
 	var attempt, switched time.Time
-	var reported bool
+	var reported, usedTool bool
 	var seenID, checkID string
 	var check chan bool
 	var confirmed, checked, warned bool
@@ -93,7 +93,9 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				stopChild(p.job, p.process)
 			}
 			if !switched.IsZero() {
-				pending.Err = wait
+				if wait != nil {
+					pending.Err = wait
+				}
 				return pending
 			}
 			if last, ok := readEvent[Event](dir, "_status"); ok && last.ID != "" {
@@ -104,6 +106,9 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				r.ID = last.ID
 			}
 			r.Err = wait
+			if wait != nil && r.ID != "" && e.Queue == 0 && !strings.Contains(wait.Error(), "3221225786") {
+				r.Crash = true
+			}
 			r.Finished = wait == nil
 			return r
 		case hit := <-check:
@@ -130,6 +135,9 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 			}
 			s, hasStop := readEvent[Stop](dir, "_stop")
 			tracker.observe(a, e, s, hasStop)
+			if e.State == "tool_use" {
+				usedTool = true
+			}
 			if e.ID != "" && e.ID != seenID && a.saved(e.ID) && o.lease.claim(e.ID) == nil {
 				seenID = e.ID
 				if !o.Pending || o.ID != e.ID {
@@ -141,7 +149,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				id = s.ID
 			}
 			// Wait for agy to flush its final state before requesting exit.
-			if id == "" || e.busy() || !c.quiet() || (hasStop && (!s.Idle || !s.Error || (!s.Quota && !s.Ambiguous))) || (!hasStop && e.State != "error") {
+			if id == "" || e.busy() || !c.quiet() || (hasStop && (!s.Idle || !s.Error || (!s.Quota && !s.Ambiguous && (!s.Transient || o.noRetry)))) || (!hasStop && e.State != "error") {
 				attempt = time.Time{}
 				reported = false
 				confirmed, checked, check = false, false, nil
@@ -156,7 +164,8 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 			if time.Since(attempt) < 900*time.Millisecond {
 				continue
 			}
-			if !s.Quota && !checked && check == nil {
+			retry := hasStop && s.Transient && !o.noRetry && !s.Quota && !s.Canceled && s.ID == e.ID
+			if !s.Quota && !retry && !checked && check == nil {
 				check = make(chan bool, 1)
 				go func(ch chan bool, model string) {
 					q, err := a.quota(n, model)
@@ -169,7 +178,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				a.alert("error", 0)
 				reported = true
 			}
-			if !shouldSwitch(e, s, hasStop, confirmed) || !a.saved(id) {
+			if (!retry && !shouldSwitch(e, s, hasStop, confirmed)) || !a.saved(id) {
 				continue
 			}
 			pending = eventOptions(o, e)
@@ -178,16 +187,23 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				pending.Model = s.Model
 			}
 			pending.Input = true
-			pending.Quota = true
+			pending.Quota = !retry
+			pending.Transient = retry
+			pending.Tool = usedTool
+			if retry {
+				pending.Err = fmt.Errorf("geçici bağlantı hatası")
+			}
 			if err := o.lease.claim(id); err != nil {
 				fmt.Fprintln(os.Stderr, "\n  Neon •", err)
 				continue
 			}
-			if err := a.bookmark(Bookmark{ID: id, Model: pending.Model, Pending: true}); err != nil {
+			if err := a.bookmark(Bookmark{ID: id, Model: pending.Model, Pending: !retry}); err != nil {
 				fmt.Fprintln(os.Stderr, "\n  Neon • Devam bilgisi kaydedilemedi.", err)
 				continue
 			}
-			a.markEmpty(n, pending.Model, time.Time{})
+			if !retry {
+				a.markEmpty(n, pending.Model, time.Time{})
+			}
 			a.progress("switching", pending.Model)
 			switched = time.Now()
 			nextExit = switched.Add(1800 * time.Millisecond)

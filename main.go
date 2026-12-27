@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 )
 
@@ -16,7 +17,7 @@ func main() {
 	if fromPanel {
 		args = args[1:]
 	}
-	if desktopStart == nil && len(args) == 1 && (args[0] == "_stop" || args[0] == "_status") {
+	if desktopStart == nil && len(args) == 1 && (args[0] == "_stop" || args[0] == "_status" || args[0] == "_memory" || args[0] == "_write") {
 		helper(args[0])
 		return
 	}
@@ -97,7 +98,7 @@ func dispatch(args []string) error {
 			fmt.Print(helpText)
 			return nil
 		case "--version":
-			fmt.Println("Neon 2.0.0 • Windows / Antigravity CLI")
+			fmt.Println("Neon 3.0.0 • Windows / Antigravity CLI")
 			return nil
 		}
 	}
@@ -189,6 +190,22 @@ func dispatch(args []string) error {
 		a.printBackups()
 		return nil
 	}
+	repo := repository(a.cwd)
+	a.project = repo
+	if a.project == "" {
+		a.project = canonical(a.cwd)
+	}
+	switch command {
+	case "hafiza", "hafıza":
+		return a.memoryCommand(args[1:])
+	case "checkpoint":
+		return a.checkpointCommand(args[1:])
+	case "swarm":
+		ctx, stop := signal.NotifyContext(lifetime, os.Interrupt)
+		defer stop()
+		lifetime = ctx
+		return a.swarmCommand(args[1:])
+	}
 	var o Options
 	if command == "kurtar" {
 		if len(args) != 2 {
@@ -207,11 +224,21 @@ func dispatch(args []string) error {
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce neon kur komutuyla Google hesaplarınızı bağlayın")
 	}
+	if repo != "" && !o.noCheckpoint {
+		if id, _, e := a.checkpoint(); e != nil {
+			fmt.Fprintln(os.Stderr, "  Neon • Checkpoint alınamadı.", e)
+		} else {
+			fmt.Fprintln(os.Stderr, "  Neon • Checkpoint", id)
+		}
+	}
 	stopIndicator := markSession()
 	defer stopIndicator()
 	// Monitoring is optional. A standalone CLI must still work without the panel.
 	_ = ensureTray()
 	if o.Print {
+		ctx, stop := signal.NotifyContext(lifetime, os.Interrupt)
+		defer stop()
+		lifetime = ctx
 		return a.execute(o, a.headless, a.inspect)
 	}
 	// Resolve once so a quota handoff retains the original terminal policy.
@@ -221,6 +248,7 @@ func dispatch(args []string) error {
 		return err
 	}
 	defer c.restore()
+	o.interrupt = c.interrupt
 	return a.execute(o, func(n int, o Options) Outcome { return a.interactive(c, n, o) }, a.inspect)
 }
 
@@ -228,6 +256,14 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
+  neon swarm "Görev"          Üç ayrı Git çalışma alanında planla, uygula ve sına
+  neon hafiza                 Projenin notlarını, kararlarını ve görevlerini göster
+  neon hafiza karar "Not"     Proje hafızasına karar yaz (ekle, gorev, bitti, sil)
+  neon checkpoint             Git kontrol noktası oluştur (liste, ac KİMLİK)
+  neon --bekleme              Kotalar dolunca beklemeden çık
+  neon -p "İstek" --bekle     Kota yenilenince yeniden kontrol et
+  neon --tekrar-yok           Geçici hatada otomatik kurtarmayı kapat
+  neon --checkpoint-yok       Bu açılışta Git kontrol noktası oluşturma
   neon izin                   Terminalin kalıcı araç izni tercihini göster
   neon izin atla              Araç isteklerini tüm projelerde otomatik onayla
   neon izin normal            CLI'ın normal izin davranışına dön

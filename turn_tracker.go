@@ -43,7 +43,7 @@ func (t *turnTracker) observe(a *App, e Event, s Stop, hasStop bool) {
 		t.lastStop = s.When
 		t.active = false
 		switch {
-		case s.Canceled || s.Quota || s.Ambiguous:
+		case s.Canceled || s.Quota || s.Ambiguous || s.Transient:
 		case s.Error:
 			a.alert("error", 0)
 		case phase == "idle" && !t.fallback:

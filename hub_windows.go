@@ -21,6 +21,7 @@ const (
 )
 
 type LiveSession struct {
+	MemoryDir                        string
 	Key, Project, Kind, Model, Phase string
 	Slot                             int
 	Started                          int64
@@ -32,6 +33,7 @@ type notice struct {
 	When           int64
 }
 type hubState struct {
+	Claims    map[string]string
 	Sessions  map[string]LiveSession
 	Empty     map[string]int64
 	Estimated map[string]bool
@@ -95,7 +97,14 @@ func (a *App) hub(fn func(*hubState) bool) error {
 			dirty = true
 		}
 	}
-	if !fn(&s) && !dirty {
+	changed := fn(&s)
+	for k, owner := range s.Claims {
+		if _, ok := s.Sessions[owner]; !ok {
+			delete(s.Claims, k)
+			dirty = true
+		}
+	}
+	if !changed && !dirty {
 		return nil
 	}
 	b, err := json.Marshal(s)
@@ -118,7 +127,7 @@ func (a *App) startJob(kind, model string) (func(), error) {
 		}
 		return nil, err
 	}
-	a.job = LiveSession{Key: key, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
+	a.job = LiveSession{Key: key, MemoryDir: a.project, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
 	if err = a.hub(func(s *hubState) bool { s.Sessions[key] = a.job; return true }); err != nil {
 		windows.CloseHandle(h)
 		a.job = LiveSession{}
