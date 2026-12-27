@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,16 @@ func canonical(path string) string {
 
 func projectHash(dir string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(canonical(dir)))))
+}
+
+func resolveProject(dir string) string {
+	p := canonical(dir)
+	if _, err := os.Stat(filepath.Join(p, ".git")); err != nil {
+		if root := repository(p); root != "" {
+			return root
+		}
+	}
+	return p
 }
 
 func (a *App) memoryPath() string {
@@ -77,17 +88,105 @@ func describeNotes(dir string, notes []projectNote) string {
 	return out.String()
 }
 
-func (a *App) memoryCommand(args []string) error {
-	unlock, err := a.guard(memoryGuard)
+func (a *App) saveNotes(notes []projectNote) error {
+	raw, err := json.Marshal(notes)
+	if err != nil || len(raw) > 12288 {
+		return errors.New("proje hafızası doldu. Eski notları silin")
+	}
+	b, err := protect(raw, false)
 	if err != nil {
 		return err
+	}
+	path := a.memoryPath()
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return atomicWrite(path, b)
+}
+
+func (a *App) addNote(kind, value string) (int, error) {
+	if kind != "ekle" && kind != "karar" && kind != "gorev" {
+		return 0, errors.New("neon hafiza [ekle|karar|gorev METİN] veya neon hafiza [bitti|sil NUMARA]")
+	}
+	value = strings.TrimSpace(value)
+	if value == "" || strings.ContainsAny(value, "\r\n\x00\x1b") {
+		return 0, errors.New("neon hafiza [ekle|karar|gorev METİN] veya neon hafiza [bitti|sil NUMARA]")
+	}
+	if len(value) > 1500 {
+		return 0, errors.New("not 1500 baytı aşamaz")
+	}
+	unlock, err := a.guard(memoryGuard)
+	if err != nil {
+		return 0, err
 	}
 	defer unlock()
 	notes, err := a.readNotes()
 	if err != nil {
-		return err
+		return 0, err
 	}
+	notes = append(notes, projectNote{Kind: kind, Text: value})
+	if err = a.saveNotes(notes); err != nil {
+		return 0, err
+	}
+	return len(notes), nil
+}
+
+func (a *App) completeNote(index int) (int, error) {
+	bad := errors.New("neon hafiza [ekle|karar|gorev METİN] veya neon hafiza [bitti|sil NUMARA]")
+	unlock, err := a.guard(memoryGuard)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	notes, err := a.readNotes()
+	if err != nil {
+		return 0, err
+	}
+	if index < 1 || index > len(notes) {
+		return 0, bad
+	}
+	if notes[index-1].Kind != "gorev" {
+		return 0, errors.New("bu kayıt görev değil")
+	}
+	notes[index-1].Done = true
+	if err = a.saveNotes(notes); err != nil {
+		return 0, err
+	}
+	return len(notes), nil
+}
+
+func (a *App) deleteNote(index int) (int, error) {
+	bad := errors.New("neon hafiza [ekle|karar|gorev METİN] veya neon hafiza [bitti|sil NUMARA]")
+	unlock, err := a.guard(memoryGuard)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	notes, err := a.readNotes()
+	if err != nil {
+		return 0, err
+	}
+	if index < 1 || index > len(notes) {
+		return 0, bad
+	}
+	notes = append(notes[:index-1], notes[index:]...)
+	if err = a.saveNotes(notes); err != nil {
+		return 0, err
+	}
+	return len(notes), nil
+}
+
+func (a *App) memoryCommand(args []string) error {
 	if len(args) == 0 {
+		unlock, err := a.guard(memoryGuard)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		notes, err := a.readNotes()
+		if err != nil {
+			return err
+		}
 		fmt.Println("  Neon •", a.project)
 		fmt.Print(describeNotes(a.project, notes))
 		if len(notes) == 0 {
@@ -103,45 +202,72 @@ func (a *App) memoryCommand(args []string) error {
 	if value == "" || strings.ContainsAny(value, "\r\n\x00\x1b") {
 		return bad
 	}
+	var count int
+	var err error
 	switch args[0] {
 	case "ekle", "karar", "gorev":
-		if len(value) > 1500 {
-			return errors.New("not 1500 baytı aşamaz")
-		}
-		notes = append(notes, projectNote{Kind: args[0], Text: value})
+		count, err = a.addNote(args[0], value)
 	case "bitti", "sil":
 		n, e := strconv.Atoi(value)
-		if e != nil || n < 1 || n > len(notes) {
+		if e != nil {
 			return bad
 		}
 		if args[0] == "sil" {
-			notes = append(notes[:n-1], notes[n:]...)
+			count, err = a.deleteNote(n)
 		} else {
-			if notes[n-1].Kind != "gorev" {
-				return errors.New("bu kayıt görev değil")
-			}
-			notes[n-1].Done = true
+			count, err = a.completeNote(n)
 		}
 	default:
 		return bad
 	}
-	raw, err := json.Marshal(notes)
-	if err != nil || len(raw) > 12288 {
-		return errors.New("proje hafızası doldu. Eski notları silin")
-	}
-	b, err := protect(raw, false)
 	if err != nil {
 		return err
 	}
-	path := a.memoryPath()
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	if err = atomicWrite(path, b); err != nil {
-		return err
-	}
-	fmt.Printf("  Neon • Proje hafızası güncellendi (%d kayıt).\n", len(notes))
+	fmt.Printf("  Neon • Proje hafızası güncellendi (%d kayıt).\n", count)
 	return nil
+}
+
+func normalizeScopePath(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "\\", "/")
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" || s == "." || s == "*" || strings.ContainsRune(s, 0) {
+		return "", fmt.Errorf("geçersiz dosya kapsamı: %q", raw)
+	}
+	native := filepath.FromSlash(s)
+	if !filepath.IsLocal(native) {
+		return "", fmt.Errorf("kapsam proje dışında olamaz: %q", raw)
+	}
+	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(native)))
+	if clean == "." || clean == "" || strings.HasPrefix(clean, "../") || strings.Contains("/"+clean+"/", "/.git/") || sensitive(clean) {
+		return "", fmt.Errorf("korunan veya geçersiz dosya kapsamı: %q", raw)
+	}
+	return clean, nil
+}
+
+func scopesOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func scopeDigest(norm string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("scope:"+norm)))
+}
+
+func matchesScopeDigests(relPath string, digests []string) bool {
+	cur := strings.ToLower(filepath.ToSlash(filepath.Clean(relPath)))
+	for {
+		if slices.Contains(digests, scopeDigest(cur)) {
+			return true
+		}
+		idx := strings.LastIndexByte(cur, '/')
+		if idx <= 0 {
+			return false
+		}
+		cur = cur[:idx]
+	}
 }
 
 // File ownership lasts for the logical job, including account changes.
@@ -155,6 +281,9 @@ func (a *App) claimFile(path string) error {
 		rel, err := filepath.Rel(canonical(a.cwd), path)
 		if a.job.Kind == "plan" || a.job.Kind == "review" || err != nil || !filepath.IsLocal(rel) || strings.Contains("\\"+strings.ToLower(rel)+"\\", "\\.git\\") {
 			return errors.New("ajan yalnızca kendi çalışma alanında dosya düzenleyebilir")
+		}
+		if a.job.Kind == "swarm" && len(a.job.Scope) > 0 && !matchesScopeDigests(rel, a.job.Scope) {
+			return errors.New("bu dosya başka bir uzmana ayrıldı veya görev kapsamı dışında")
 		}
 	}
 	id := projectHash(path)

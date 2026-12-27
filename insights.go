@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +27,43 @@ type sample struct {
 }
 type readings map[string][]sample
 type estimate struct{ Gemini, Other int }
+type QuotaTrend struct {
+	Points []int   `json:"Points,omitempty"`
+	Rate   float64 `json:"Rate,omitempty"`
+}
+type TrendSet struct {
+	Gemini, Other QuotaTrend
+}
+
+func buildTrend(rows []sample) QuotaTrend {
+	if len(rows) < 2 {
+		return QuotaTrend{}
+	}
+	const maxPoints = 24
+	var pts []int
+	if len(rows) <= maxPoints {
+		pts = make([]int, len(rows))
+		for i, s := range rows {
+			pts[i] = max(0, min(100, int(math.Round(s.Fraction*100))))
+		}
+	} else {
+		pts = make([]int, maxPoints)
+		for i := range maxPoints {
+			idx := i * (len(rows) - 1) / (maxPoints - 1)
+			pts[i] = max(0, min(100, int(math.Round(rows[idx].Fraction*100))))
+		}
+	}
+	var rate float64
+	if len(rows) >= 3 {
+		first, last := rows[0], rows[len(rows)-1]
+		dt := float64(last.At-first.At) / 60000
+		used := first.Fraction - last.Fraction
+		if dt >= 5 && used >= 0.005 {
+			rate = math.Round((used/(dt/60.0))*1000) / 10
+		}
+	}
+	return QuotaTrend{Points: pts, Rate: rate}
+}
 
 func estimateMins(rows []sample) int {
 	if len(rows) < 3 {
@@ -42,21 +82,27 @@ func estimateMins(rows []sample) int {
 	return max(1, int(math.Ceil(mins)))
 }
 func (a *App) meter(cards [slots]PanelAccount, now int64) [slots]estimate {
+	out, _ := a.meterWithTrends(cards, now)
+	return out
+}
+func (a *App) meterWithTrends(cards [slots]PanelAccount, now int64) ([slots]estimate, [slots]TrendSet) {
 	var out [slots]estimate
+	var trends [slots]TrendSet
 	release, e := a.guard(meterGuard)
 	if e != nil {
-		return out
+		return out, trends
 	}
 	defer release()
 	path := filepath.Join(a.root, "meter.bin")
 	r := readings{}
 	if loadPrivate(path, &r) != nil {
-		return out
+		return out, trends
 	}
 	keep := readings{}
 	for i, c := range cards {
 		for j, q := range []Quota{c.Gemini, c.Other} {
-			for _, bucket := range []*Bucket{q.Short, q.Weekly} {
+			var shortRows, weeklyRows []sample
+			for bi, bucket := range []*Bucket{q.Short, q.Weekly} {
 				if !c.Ready || bucket == nil || bucket.Fraction == nil || bucket.Disabled || a.cfg.IDs[i] == "" {
 					continue
 				}
@@ -73,6 +119,11 @@ func (a *App) meter(cards [slots]PanelAccount, now int64) [slots]estimate {
 				}
 				rows = rows[max(0, len(rows)-120):]
 				keep[key] = rows
+				if bi == 0 {
+					shortRows = rows
+				} else {
+					weeklyRows = rows
+				}
 				value := estimateMins(rows)
 				field := &out[i].Gemini
 				if j == 1 {
@@ -82,6 +133,15 @@ func (a *App) meter(cards [slots]PanelAccount, now int64) [slots]estimate {
 					*field = value
 				}
 			}
+			chosen := shortRows
+			if len(chosen) < 2 {
+				chosen = weeklyRows
+			}
+			if j == 0 {
+				trends[i].Gemini = buildTrend(chosen)
+			} else {
+				trends[i].Other = buildTrend(chosen)
+			}
 		}
 	}
 	for k, rows := range r {
@@ -90,7 +150,7 @@ func (a *App) meter(cards [slots]PanelAccount, now int64) [slots]estimate {
 		}
 	}
 	_ = savePrivate(path, keep)
-	return out
+	return out, trends
 }
 func (a *App) forecastCLI() error {
 	snap, e := a.snapshot()
@@ -111,15 +171,20 @@ func durationLabel(n int) string {
 	return fmt.Sprintf("yaklaşık %d dk", n)
 }
 
-const currentVersion = "4.0.0"
+const currentVersion = "4.4.0"
 
 type updateInfo struct {
-	Version string
-	Checked int64
-	Newer   bool
+	Version   string
+	Checked   int64
+	Newer     bool
+	URL       string `json:",omitempty"`
+	Asset     string `json:",omitempty"`
+	SHA256URL string `json:",omitempty"`
 }
 
 var versionPattern = regexp.MustCompile(`(?m)^const currentVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"`)
+var semverExact = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 func newer(v string) bool {
 	candidate := strings.Split(v, ".")
@@ -138,6 +203,98 @@ func newer(v string) bool {
 	}
 	return false
 }
+
+func safeGitHubURL(u string) string {
+	if strings.HasPrefix(u, "https://github.com/AhmetSoyluu/neon-agy/") {
+		return u
+	}
+	return ""
+}
+
+func parseReleaseJSON(raw []byte, now int64) (updateInfo, bool) {
+	var rel struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+		Assets  []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if json.Unmarshal(raw, &rel) != nil {
+		return updateInfo{}, false
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	if !semverExact.MatchString(ver) {
+		return updateInfo{}, false
+	}
+	info := updateInfo{
+		Version: ver,
+		Checked: now,
+		Newer:   newer(ver),
+		URL:     safeGitHubURL(rel.HTMLURL),
+	}
+	for _, asset := range rel.Assets {
+		name := strings.ToLower(asset.Name)
+		dl := safeGitHubURL(asset.BrowserDownloadURL)
+		if dl == "" {
+			continue
+		}
+		if strings.HasSuffix(name, ".zip") && info.Asset == "" {
+			info.Asset = dl
+		} else if strings.HasSuffix(name, ".zip.sha256") && info.SHA256URL == "" {
+			info.SHA256URL = dl
+		}
+	}
+	return info, true
+}
+
+func parseSHA256File(raw []byte, filename string) (string, error) {
+	base := strings.ToLower(filepath.Base(filename))
+	var first string
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !sha256HexPattern.MatchString(fields[0]) {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if first == "" {
+			first = hash
+		}
+		if len(fields) >= 2 {
+			target := strings.ToLower(filepath.Base(strings.TrimPrefix(fields[1], "*")))
+			if target == base {
+				return hash, nil
+			}
+		}
+	}
+	if first != "" {
+		return first, nil
+	}
+	return "", errors.New("geçerli SHA-256 özeti bulunamadı")
+}
+
+func verifyFileSHA256(filePath, expectedHex string) (string, bool, error) {
+	expected := strings.ToLower(strings.TrimSpace(expectedHex))
+	if !sha256HexPattern.MatchString(expected) {
+		return "", false, errors.New("geçersiz SHA-256 özeti (64 onaltılık karakter gerekli)")
+	}
+	info, err := os.Lstat(filePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false, errors.New("doğrulanacak dosya bulunamadı")
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return "", false, err
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	return actual, subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1, nil
+}
+
 func (a *App) updatePath() string { return filepath.Join(a.root, "release-check.json") }
 func (a *App) lastVersion() (v updateInfo) {
 	b, _ := os.ReadFile(a.updatePath())
@@ -148,6 +305,20 @@ func (a *App) remoteVersion() (updateInfo, error) {
 	var v updateInfo
 	ctx, cancel := context.WithTimeout(lifetime, 10*time.Second)
 	defer cancel()
+	if req, e := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/AhmetSoyluu/neon-agy/releases/latest", nil); e == nil {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "neon-agy/"+currentVersion)
+		if resp, e := http.DefaultClient.Do(req); e == nil {
+			b, rErr := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+			resp.Body.Close()
+			if rErr == nil && resp.StatusCode == 200 {
+				if parsed, ok := parseReleaseJSON(b, time.Now().UnixMilli()); ok {
+					data, _ := json.Marshal(parsed)
+					return parsed, atomicWrite(a.updatePath(), data)
+				}
+			}
+		}
+	}
 	req, e := http.NewRequestWithContext(ctx, "GET", "https://raw.githubusercontent.com/AhmetSoyluu/neon-agy/main/insights.go", nil)
 	if e != nil {
 		return v, e
@@ -168,7 +339,7 @@ func (a *App) remoteVersion() (updateInfo, error) {
 	if m == nil {
 		return v, errors.New("sürüm doğrulanamadı")
 	}
-	v = updateInfo{string(m[1]), time.Now().UnixMilli(), newer(string(m[1]))}
+	v = updateInfo{Version: string(m[1]), Checked: time.Now().UnixMilli(), Newer: newer(string(m[1])), URL: "https://github.com/AhmetSoyluu/neon-agy/releases"}
 	data, _ := json.Marshal(v)
 	return v, atomicWrite(a.updatePath(), data)
 }
@@ -177,10 +348,49 @@ func (a *App) checkVersion() error {
 	if e == nil {
 		fmt.Println("Yerel", currentVersion, "• GitHub", v.Version)
 		if v.Newer {
-			fmt.Println("Yeni sürüm var • https://github.com/AhmetSoyluu/neon-agy")
+			link := v.URL
+			if link == "" {
+				link = "https://github.com/AhmetSoyluu/neon-agy/releases"
+			}
+			fmt.Println("Yeni sürüm var •", link)
 		}
 	}
 	return e
+}
+func (a *App) updateCommand(args []string) error {
+	if len(args) == 0 {
+		return a.checkVersion()
+	}
+	if args[0] == "dogrula" && (len(args) == 2 || len(args) == 3) {
+		target := args[1]
+		var expected string
+		if len(args) == 3 && sha256HexPattern.MatchString(strings.TrimSpace(args[2])) {
+			expected = strings.TrimSpace(args[2])
+		} else {
+			shaPath := target + ".sha256"
+			if len(args) == 3 {
+				shaPath = args[2]
+			}
+			raw, err := os.ReadFile(shaPath)
+			if err != nil {
+				return fmt.Errorf("SHA-256 dosyası okunamadı (%s): %w", shaPath, err)
+			}
+			expected, err = parseSHA256File(raw, target)
+			if err != nil {
+				return err
+			}
+		}
+		actual, ok, err := verifyFileSHA256(target, expected)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("SHA-256 uyuşmuyor! Beklenen: %s • Hesaplanan: %s", strings.ToLower(expected), actual)
+		}
+		fmt.Printf("  ✓ SHA-256 doğrulandı • %s\n", actual)
+		return nil
+	}
+	return errors.New("neon guncelle [dogrula DOSYA.zip [HASH|DOSYA.sha256]]")
 }
 func (a *App) mobile(args []string) error {
 	if len(args) == 0 {

@@ -24,6 +24,7 @@ type LiveSession struct {
 	Specialty, File                  string
 	MemoryDir                        string
 	Key, Project, Kind, Model, Phase string
+	Scope                            []string `json:",omitempty"`
 	Slot                             int
 	Started                          int64
 }
@@ -38,6 +39,7 @@ type hubState struct {
 	Sessions  map[string]LiveSession
 	Empty     map[string]int64
 	Estimated map[string]bool
+	Quota     map[string]int `json:",omitempty"`
 	Notices   []notice
 }
 
@@ -84,6 +86,9 @@ func (a *App) hub(fn func(*hubState) bool) error {
 	if s.Empty == nil {
 		s.Empty = map[string]int64{}
 	}
+	if s.Quota == nil {
+		s.Quota = map[string]int{}
+	}
 	for key := range s.Sessions {
 		if !stillRunning(key) {
 			delete(s.Sessions, key)
@@ -128,7 +133,7 @@ func (a *App) startJob(kind, model string) (func(), error) {
 		}
 		return nil, err
 	}
-	a.job = LiveSession{Specialty: a.specialty, Key: key, MemoryDir: a.project, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Started: time.Now().UnixMilli()}
+	a.job = LiveSession{Specialty: a.specialty, Key: key, MemoryDir: a.project, Project: a.cwd, Kind: kind, Model: model, Phase: "checking", Scope: slices.Clone(a.allowedScope), Started: time.Now().UnixMilli()}
 	if err = a.hub(func(s *hubState) bool { s.Sessions[key] = a.job; return true }); err != nil {
 		windows.CloseHandle(h)
 		a.job = LiveSession{}
@@ -243,10 +248,42 @@ func (a *App) liveView() (list []LiveSession, empty [slots][2]int64, err error) 
 	return
 }
 
+func (a *App) recordQuota(n int, model string, q Quota) {
+	k := a.quotaKey(n, model)
+	if k == "" {
+		return
+	}
+	found := false
+	minPct := 100
+	for _, b := range []*Bucket{q.Short, q.Weekly} {
+		if b == nil || b.Disabled || b.Fraction == nil {
+			continue
+		}
+		v := max(0, min(100, int(*b.Fraction*100+0.5)))
+		if !found || v < minPct {
+			minPct = v
+			found = true
+		}
+	}
+	if !found {
+		return
+	}
+	_ = a.hub(func(s *hubState) bool {
+		if old, ok := s.Quota[k]; ok && old == minPct {
+			return false
+		}
+		s.Quota[k] = minPct
+		return true
+	})
+}
+
 // Reserve before slow identity and quota checks so simultaneous launches
-// see one another. Ties follow the user's configured circular order.
+// see one another. Ties follow the user's configured circular order (or
+// highest cached quota when PreferQuota is enabled).
 func (a *App) reserve(p *Pool, model string) (int, error) {
-	balance := p.only == 0 && !a.preferences().NoBalance
+	prefs := a.preferences()
+	balance := p.only == 0 && !prefs.NoBalance
+	preferQuota := balance && prefs.PreferQuota
 	best, first := 0, 0
 	err := a.hub(func(s *hubState) bool {
 		var load [slots + 1]int
@@ -279,8 +316,18 @@ func (a *App) reserve(p *Pool, model string) (int, error) {
 			if first == 0 {
 				first = n
 			}
-			if best == 0 || (balance && load[n] < load[best]) {
+			if best == 0 {
 				best = n
+			} else if balance {
+				if load[n] < load[best] {
+					best = n
+				} else if preferQuota && load[n] == load[best] {
+					qn, okN := s.Quota[k]
+					qb, okB := s.Quota[a.quotaKey(best, model)]
+					if okN && (!okB || qn > qb) {
+						best = n
+					}
+				}
 			}
 		}
 		if best == 0 {
@@ -309,6 +356,9 @@ func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account)
 		if info.err != nil {
 			fmt.Fprintf(os.Stderr, "  Hesap %d atlandı • %s\n", n, info.err)
 			continue
+		}
+		if info.usageErr == nil {
+			a.recordQuota(n, model, info.q)
 		}
 		if hit, t := info.q.exhausted(); hit {
 			p.sharedEmpty = true

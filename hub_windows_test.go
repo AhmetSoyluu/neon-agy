@@ -295,3 +295,21 @@ func TestHandoffNoticeFailureAndUnavailable(t *testing.T) {
 		t.Fatal("private info in hub")
 	}
 }
+
+func TestQuotaAwareRouting(t *testing.T) {
+	a := boundTestApp(t)
+	mustApply(t, a.savePrefs(Preferences{Refresh: 60, PreferQuota: true}))
+	low, mid, high := 0.15, 0.45, 0.90
+	a.recordQuota(1, "gemini", Quota{Short: &Bucket{Fraction: &low}})
+	a.recordQuota(2, "gemini", Quota{Short: &Bucket{Fraction: &mid}})
+	a.recordQuota(3, "gemini", Quota{Short: &Bucket{Fraction: &high}})
+	stop, err := a.startJob("terminal", "gemini")
+	mustApply(t, err)
+	defer stop()
+	p := a.accountPool()
+	got, err := a.reserve(&p, "gemini")
+	mustApply(t, err)
+	if got != 3 {
+		t.Fatalf("expected highest quota slot 3, got %d", got)
+	}
+}

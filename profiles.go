@@ -23,6 +23,9 @@ const slots = 3
 
 type App struct {
 	flow                       *automation
+	planAgents                 int
+	branchMode                 bool
+	allowedScope               []string
 	specialty                  string
 	root, user, cli, self, cwd string
 	cfg                        Config

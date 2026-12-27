@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,10 +51,12 @@ func init() {
 }
 
 type Dashboard struct {
-	base    App
-	hwnd    uintptr
-	edit    sync.Mutex
-	refresh sync.Mutex
+	base     App
+	hwnd     uintptr
+	edit     sync.Mutex
+	refresh  sync.Mutex
+	review   sync.Mutex
+	reviewer swarmAgent
 }
 
 func (d *Dashboard) handle(r Request) (any, error) {
@@ -71,13 +74,94 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		defer d.refresh.Unlock()
 		return a.snapshot()
 	}
+	if r.Action == "studioDoctor" {
+		if recent := a.preferences().Recent; len(recent) > 0 && r.Root != "" && strings.EqualFold(resolveProject(recent[0]), r.Root) {
+			a.cwd = r.Root
+			a.project = r.Root
+		}
+		return a.diagnose(), nil
+	}
+	if r.Action == "studioReport" {
+		if recent := a.preferences().Recent; len(recent) > 0 && r.Root != "" && strings.EqualFold(resolveProject(recent[0]), r.Root) {
+			a.cwd = r.Root
+			a.project = r.Root
+		}
+		return a.buildReport(time.Now())
+	}
+	if r.Action == "studioCleanPreview" {
+		recent := a.preferences().Recent
+		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		a.cwd = r.Root
+		a.project = r.Root
+		return a.cleanup(true, r.Value)
+	}
+	if r.Action == "studioPatch" {
+		recent := a.preferences().Recent
+		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		a.cwd = r.Root
+		a.project = r.Root
+		return a.taskDiff(r.Text)
+	}
+	if r.Action == "studioReview" {
+		if !d.review.TryLock() {
+			return nil, errors.New("kod incelemesi şu anda çalışıyor")
+		}
+		defer d.review.Unlock()
+		recent := a.preferences().Recent
+		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		a.cwd = r.Root
+		a.project = r.Root
+		b, e := a.view()
+		if e != nil || b.Blocked {
+			return nil, errors.New("bu projede otomasyon kapalı")
+		}
+		if a.cfg.IDs == [slots]string{} {
+			return nil, errors.New("önce bir Google hesabı bağlayın")
+		}
+		diff, e := reviewInput(a.project, "HEAD")
+		if e != nil {
+			return nil, e
+		}
+		if len(diff) == 0 {
+			return nil, errors.New("izlenen yerel değişiklik yok")
+		}
+		agent := d.reviewer
+		if agent == nil {
+			agent = modelAgent
+		}
+		if d.reviewer == nil && a.cli != "" {
+			a.flow = &automation{model: a.selectModel("Mevcut yerel değişiklikleri denetle"), agent: agent}
+		}
+		ok, report, e := a.review(a.project, "Mevcut yerel değişiklikleri denetle", diff, agent)
+		if e != nil {
+			return nil, e
+		}
+		return map[string]any{"Approved": ok, "Report": report}, nil
+	}
 	if !d.edit.TryLock() {
 		return nil, errors.New("önceki işlemin tamamlanmasını bekleyin")
 	}
 	defer d.edit.Unlock()
 	var err error
 	switch r.Action {
-	case "studioAdd", "studioUndo", "studioRun", "studioPause", "studioCancel", "studioRestore", "studioRecheck":
+	case "studioDoctorFix":
+		if recent := a.preferences().Recent; len(recent) > 0 && r.Root != "" && strings.EqualFold(resolveProject(recent[0]), r.Root) {
+			a.cwd = r.Root
+			a.project = r.Root
+		}
+		res, e := a.doctorFix(r.Text)
+		if e != nil {
+			return nil, e
+		}
+		_ = a.load()
+		return map[string]any{"Actions": res.Actions, "Report": res.Report, "State": a.state()}, nil
+	case "studioAdd", "studioUndo", "studioRun", "studioPause", "studioCancel", "studioRestore", "studioRecheck", "studioRetry", "studioClean", "studioEdit", "studioMove", "studioPrune", "studioBranchApply", "studioBranchDelete", "studioTemplateSave", "studioTemplateDelete":
 		recent := a.preferences().Recent
 		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
 			return nil, errors.New("Git projesini yeniden seçin")
@@ -86,7 +170,36 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		a.project = r.Root
 		switch r.Action {
 		case "studioAdd":
-			_, err = a.addTask(r.Text)
+			if r.Agents < 0 || r.Agents > slots {
+				return nil, errors.New("uzman sayısı 1, 2, 3 veya otomatik olmalı")
+			}
+			branch := r.Branch != nil && *r.Branch
+			_, err = a.addTaskWithOptions(r.Text, r.Agents, branch)
+		case "studioPrune":
+			_, err = a.pruneTasks()
+		case "studioBranchApply":
+			_, err = a.applyBranch(r.Text)
+		case "studioBranchDelete":
+			_, err = a.deleteBranch(r.Text)
+		case "studioTemplateSave":
+			if r.Agents < 0 || r.Agents > slots {
+				return nil, errors.New("uzman sayısı 1, 2, 3 veya otomatik olmalı")
+			}
+			branch := r.Branch != nil && *r.Branch
+			err = a.saveTemplate(r.Name, r.Text, r.Agents, branch)
+		case "studioTemplateDelete":
+			err = a.deleteTemplate(r.Name)
+		case "studioEdit":
+			if r.Agents < 0 || r.Agents > slots {
+				return nil, errors.New("uzman sayısı 1, 2, 3 veya otomatik olmalı")
+			}
+			err = a.editTask(r.ID, r.Text, r.Agents)
+		case "studioMove":
+			err = a.moveTask(r.ID, r.Text)
+		case "studioRetry":
+			_, err = a.retryTask(r.Text)
+		case "studioClean":
+			_, err = a.cleanup(false, r.Value)
 		case "studioUndo":
 			err = a.undo(r.Text)
 		case "studioCancel":
@@ -102,6 +215,75 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			err = a.child(a.cwd, false, "_project", "kuyruk", "devam")
 		case "studioPause":
 			err = a.queue([]string{"duraklat"})
+		}
+	case "projectSettings", "memoryAdd", "memoryDone", "memoryDelete":
+		recent := a.preferences().Recent
+		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(resolveProject(recent[0]), r.Root) {
+			return nil, errors.New("projeyi yeniden seçin")
+		}
+		a.cwd = r.Root
+		a.project = r.Root
+		switch r.Action {
+		case "projectSettings":
+			if !slices.Contains([]string{"", "genel", "normal", "atla"}, r.Text) {
+				return nil, errors.New("geçersiz izin ayarı")
+			}
+			if r.DefaultAgents != nil && (*r.DefaultAgents < 0 || *r.DefaultAgents > slots) {
+				return nil, errors.New("uzman sayısı 1, 2, 3 veya otomatik olmalı")
+			}
+			if !slices.Contains([]string{"", "auto", "low", "medium", "high"}, r.ModelTier) {
+				return nil, errors.New("geçersiz model seviyesi")
+			}
+			if !slices.Contains([]string{"", "test", "siki"}, r.CheckProfile) {
+				return nil, errors.New("geçersiz doğrulama seviyesi")
+			}
+			if r.AllowMCP != nil && *r.AllowMCP && repository(a.project) == "" {
+				return nil, errors.New("MCP erişimi için Git projesi gerekli")
+			}
+			err = a.alter(func(b *board) error {
+				if r.Text != "" {
+					b.Permission = r.Text
+				}
+				if r.DefaultAgents != nil {
+					b.DefaultAgents = *r.DefaultAgents
+				}
+				if r.ModelTier != "" {
+					if r.ModelTier == "auto" {
+						b.ModelTier = ""
+					} else {
+						b.ModelTier = r.ModelTier
+					}
+				}
+				if r.CheckProfile != "" {
+					if r.CheckProfile == "test" {
+						b.CheckProfile = ""
+					} else {
+						b.CheckProfile = r.CheckProfile
+					}
+				}
+				if r.NoMemory != nil {
+					b.NoMemory = *r.NoMemory
+				}
+				if r.Blocked != nil {
+					b.Blocked = *r.Blocked
+				}
+				if r.AllowMCP != nil {
+					b.AllowMCP = *r.AllowMCP
+				}
+				if r.NoVisual != nil {
+					b.NoVisual = *r.NoVisual
+				}
+				if r.ContinueOnError != nil {
+					b.ContinueOnError = *r.ContinueOnError
+				}
+				return nil
+			})
+		case "memoryAdd":
+			_, err = a.addNote(r.Kind, r.Text)
+		case "memoryDone":
+			_, err = a.completeNote(r.Slot)
+		case "memoryDelete":
+			_, err = a.deleteNote(r.Slot)
 		}
 	case "dictate":
 		// Only a click in the focused panel can request the OS voice typing UI.
@@ -142,6 +324,9 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		if r.NoBackup != nil {
 			prefs.NoBackup = *r.NoBackup
 		}
+		if r.PreferQuota != nil {
+			prefs.PreferQuota = *r.PreferQuota
+		}
 		err = a.savePrefs(prefs)
 	case "pick":
 		path, e := pickFolder(d.hwnd)
@@ -151,15 +336,26 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		if path != "" {
 			err = a.chooseProject(path)
 		}
-	case "recent", "forget":
+	case "recent", "forget", "pin":
 		prefs := a.preferences()
 		if r.Slot < 0 || r.Slot >= len(prefs.Recent) {
 			return nil, errors.New("klasör listesi değişti")
 		}
-		if r.Action == "recent" {
-			err = a.chooseProject(prefs.Recent[r.Slot])
-		} else {
+		target := prefs.Recent[r.Slot]
+		switch r.Action {
+		case "recent":
+			err = a.chooseProject(target)
+		case "forget":
 			prefs.Recent = append(prefs.Recent[:r.Slot], prefs.Recent[r.Slot+1:]...)
+			prefs.Pinned = slices.DeleteFunc(prefs.Pinned, func(p string) bool { return strings.EqualFold(p, target) })
+			err = a.savePrefs(prefs)
+		case "pin":
+			idx := slices.IndexFunc(prefs.Pinned, func(p string) bool { return strings.EqualFold(p, target) })
+			if idx >= 0 {
+				prefs.Pinned = slices.Delete(prefs.Pinned, idx, idx+1)
+			} else {
+				prefs.Pinned = append(prefs.Pinned, target)
+			}
 			err = a.savePrefs(prefs)
 		}
 	case "recover":

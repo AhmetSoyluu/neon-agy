@@ -16,7 +16,7 @@ func (a *App) includePrevious(id, base string) (string, string, error) {
 	}
 	paths := map[string]bool{}
 	for _, t := range b.Tasks {
-		if t.Phase == "tamamlandı" {
+		if t.Phase == "tamamlandı" && t.Branch == "" {
 			for _, p := range t.Files {
 				paths[p] = true
 			}

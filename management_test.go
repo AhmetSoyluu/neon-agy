@@ -167,22 +167,35 @@ func TestPanelRecentAndPreferences(t *testing.T) {
 		}
 	}
 	var dirs []string
-	for i := 0; i < 7; i++ {
+	for i := 0; i < 14; i++ {
 		dir := filepath.Join(a.root, fmt.Sprintf("Çalışma & test (%d)", i))
 		mustApply(t, os.MkdirAll(dir, 0700))
 		mustApply(t, a.chooseProject(dir))
 		dirs = append(dirs, dir)
 	}
-	mustApply(t, a.chooseProject(dirs[3]))
+	// Pin dirs[2] (oldest surviving entry among 12) and verify newer dirs do not evict it.
 	p := a.preferences()
-	if p.Refresh != 300 || !p.Reveal || !slices.Equal(p.Recent, []string{dirs[3], dirs[6], dirs[5], dirs[4], dirs[2]}) {
-		t.Fatal(p)
+	if len(p.Recent) != maxRecentProjects || p.Recent[0] != dirs[13] || p.Recent[11] != dirs[2] {
+		t.Fatal("unexpected 12-item recent list:", p.Recent)
+	}
+	p.Pinned = []string{dirs[2], dirs[2]}
+	mustApply(t, a.savePrefs(p))
+	for i := 14; i < 16; i++ {
+		dir := filepath.Join(a.root, fmt.Sprintf("Çalışma & test (%d)", i))
+		mustApply(t, os.MkdirAll(dir, 0700))
+		mustApply(t, a.chooseProject(dir))
+		dirs = append(dirs, dir)
+	}
+	mustApply(t, a.chooseProject(dirs[10]))
+	p = a.preferences()
+	if p.Refresh != 300 || !p.Reveal || len(p.Recent) != maxRecentProjects || p.Recent[0] != dirs[10] || !slices.Contains(p.Recent, dirs[2]) || len(p.Pinned) != 1 {
+		t.Fatal("pin eviction or dedupe failed:", p)
 	}
 	if a.state().CanResume {
 		t.Fatal("unrelated bookmark")
 	}
 	mustApply(t, os.WriteFile(filepath.Join(a.root, "panel.json"), []byte("{"), 0600))
-	if p = a.preferences(); p.Refresh != 60 || p.Reveal || len(p.Recent) != 0 {
+	if p = a.preferences(); p.Refresh != 60 || p.Reveal || len(p.Recent) != 0 || len(p.Pinned) != 0 {
 		t.Fatal("invalid preferences not reset")
 	}
 }

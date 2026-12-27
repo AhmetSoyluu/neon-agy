@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 type object = map[string]any
@@ -19,20 +22,89 @@ type rpcMessage struct {
 	Method  string
 	Params  struct {
 		ProtocolVersion, Name string
-		Arguments             struct{ Project, Task string }
+		Arguments             struct {
+			Project, Task, ID, Action, Kind, Text, Model, Goal, Direction string
+			Agents                                                        *int
+			Branch                                                        *bool
+		}
 	}
 }
 
-func description(name, desc string, task bool) object {
-	fields := object{"project": object{"type": "string", "description": "Absolute path to the project explicitly enabled in Neon"}}
-	required := []string{"project"}
-	if task {
-		fields["task"] = object{"type": "string", "maxLength": 6000}
-		required = append(required, "task")
+func toolSpec(name, desc string, fields object, required []string, readOnly bool) object {
+	props := object{"project": object{"type": "string", "description": "Absolute path to the project explicitly enabled in Neon"}}
+	for k, v := range fields {
+		props[k] = v
 	}
-	return object{"name": name, "description": desc, "inputSchema": object{"type": "object", "properties": fields, "required": required, "additionalProperties": false}}
+	req := append([]string{"project"}, required...)
+	return object{
+		"name":        name,
+		"description": desc,
+		"inputSchema": object{"type": "object", "properties": props, "required": req, "additionalProperties": false},
+		"annotations": object{"readOnlyHint": readOnly, "destructiveHint": false, "idempotentHint": readOnly, "openWorldHint": false},
+	}
 }
+
+type mcpAccountQuota struct {
+	Slot      int    `json:"slot"`
+	Ready     bool   `json:"ready"`
+	Problem   string `json:"problem,omitempty"`
+	ShortPct  *int   `json:"short_pct,omitempty"`
+	WeeklyPct *int   `json:"weekly_pct,omitempty"`
+	Exhausted bool   `json:"exhausted"`
+	Reset     string `json:"reset,omitempty"`
+}
+
+func quotaPct(b *Bucket) *int {
+	if b == nil || b.Disabled || b.Fraction == nil {
+		return nil
+	}
+	v := int(math.Round(*b.Fraction * 100))
+	return &v
+}
+
+func (a *App) quotaReport(model string, inspect func(int, string) Account) object {
+	var accounts [slots]Account
+	var wg sync.WaitGroup
+	for n := 1; n <= slots; n++ {
+		wg.Go(func() { accounts[n-1] = inspect(n, model) })
+	}
+	wg.Wait()
+	list := make([]mcpAccountQuota, slots)
+	for i, acc := range accounts {
+		item := mcpAccountQuota{Slot: i + 1}
+		if a.cfg.IDs[i] == "" {
+			item.Problem = "Bağlı değil"
+		} else if acc.err != nil {
+			item.Problem = "Oturum doğrulanamadı"
+		} else {
+			item.Ready = true
+			if acc.usageErr != nil {
+				item.Problem = "Kota okunamadı"
+			} else {
+				item.ShortPct = quotaPct(acc.q.Short)
+				item.WeeklyPct = quotaPct(acc.q.Weekly)
+				hit, reset := acc.q.exhausted()
+				item.Exhausted = hit
+				if hit && !reset.IsZero() {
+					item.Reset = reset.UTC().Format(time.RFC3339)
+				}
+			}
+		}
+		list[i] = item
+	}
+	return object{
+		"group":     group(model),
+		"active":    a.cfg.Active,
+		"automatic": !a.cfg.Manual,
+		"accounts":  list,
+	}
+}
+
 func (a *App) callTool(m rpcMessage) (string, error) {
+	return a.callToolWith(m, nil, modelAgent)
+}
+
+func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agent swarmAgent) (string, error) {
 	dir := m.Params.Arguments.Project
 	if !filepath.IsAbs(dir) || len(filepath.VolumeName(dir)) != 2 || dir[1] != ':' || strings.ContainsRune(dir, 0) {
 		return "", errors.New("yerel, mutlak Git kökü gerekli")
@@ -44,16 +116,36 @@ func (a *App) callTool(m rpcMessage) (string, error) {
 	if e != nil || !b.AllowMCP {
 		return "", errors.New("bu klasörde önce neon proje mcp ac çalıştırın")
 	}
+	args := m.Params.Arguments
 	switch m.Params.Name {
 	case "neon_queue":
 		if repository(c.cwd) != c.project {
 			return "", errors.New("proje kökü değişti")
 		}
-		id, e := c.addTask(m.Params.Arguments.Task)
+		agents := 0
+		if args.Agents != nil {
+			agents = *args.Agents
+		}
+		branch := args.Branch != nil && *args.Branch
+		id, e := c.addTaskWithOptions(args.Task, agents, branch)
 		if e != nil {
 			return "", e
 		}
-		return "Sıraya eklendi • " + id, e
+		return "Sıraya eklendi • " + id, nil
+	case "neon_queue_edit":
+		agents := -1
+		if args.Agents != nil {
+			agents = *args.Agents
+		}
+		if e := c.editTask(args.ID, args.Task, agents); e != nil {
+			return "", e
+		}
+		return "Görev güncellendi", nil
+	case "neon_queue_move":
+		if e := c.moveTask(args.ID, args.Direction); e != nil {
+			return "", e
+		}
+		return "Sıra güncellendi", nil
 	case "neon_status":
 		var lines []string
 		for _, t := range b.Tasks {
@@ -63,10 +155,169 @@ func (a *App) callTool(m rpcMessage) (string, error) {
 			return "Görev yok", nil
 		}
 		return strings.Join(lines, "\n"), nil
+	case "neon_task_detail":
+		if !checkpointID.MatchString(args.ID) {
+			return "", errors.New("geçersiz görev kimliği")
+		}
+		t := b.find(args.ID)
+		if t == nil {
+			return "", errors.New("görev bulunamadı")
+		}
+		detail := object{
+			"id":             t.ID,
+			"phase":          t.Phase,
+			"model":          t.Model,
+			"branch":         t.Branch,
+			"branch_applied": t.BranchApplied,
+			"branch_deleted": t.BranchDeleted,
+			"agents":         t.Agents,
+			"checkpoint":     t.Checkpoint,
+			"files":          t.Files,
+			"specialists":    t.Specialists,
+			"summary":        t.Summary,
+			"error":          t.Error,
+			"started":        t.Started,
+			"finished":       t.Finished,
+		}
+		raw, e := json.Marshal(detail)
+		return string(raw), e
+	case "neon_task_diff":
+		pv, e := c.taskDiff(args.ID)
+		if e != nil {
+			return "", e
+		}
+		raw, e := json.Marshal(object{"patch": pv.Patch, "files": pv.Files, "truncated": pv.Truncated})
+		return string(raw), e
+	case "neon_branches":
+		branches, e := c.listBranches()
+		if e != nil {
+			return "", e
+		}
+		raw, e := json.Marshal(object{"branches": branches})
+		return string(raw), e
+	case "neon_report":
+		rep, e := c.buildReport(time.Now())
+		if e != nil {
+			return "", e
+		}
+		raw, e := json.Marshal(rep)
+		return string(raw), e
+	case "neon_doctor":
+		if e := c.load(); e != nil {
+			return "", e
+		}
+		raw, e := json.Marshal(c.diagnose())
+		return string(raw), e
+	case "neon_memory":
+		action := args.Action
+		if action == "" {
+			action = "list"
+		}
+		switch action {
+		case "list":
+			s, e := c.contextBrief()
+			if e != nil {
+				return "", e
+			}
+			if strings.TrimSpace(s) == "" {
+				return "Not yok", nil
+			}
+			return s, nil
+		case "add":
+			if hasSecret(args.Text) {
+				return "", errors.New("gizli bilgi içerebilecek not reddedildi")
+			}
+			if _, e := c.addNote(args.Kind, args.Text); e != nil {
+				return "", e
+			}
+			return "Proje hafızasına eklendi", nil
+		default:
+			return "", errors.New("geçersiz hafıza işlemi")
+		}
+	case "neon_quota":
+		if e := c.load(); e != nil {
+			return "", e
+		}
+		if inspect == nil {
+			inspect = c.inspect
+		}
+		raw, e := json.Marshal(c.quotaReport(args.Model, inspect))
+		return string(raw), e
+	case "neon_review":
+		if repository(c.cwd) != c.project {
+			return "", errors.New("proje kökü değişti")
+		}
+		if b.Blocked {
+			return "", errors.New("bu projede otomasyon kapalı")
+		}
+		if e := c.load(); e != nil {
+			return "", e
+		}
+		if c.cfg.IDs == [slots]string{} {
+			return "", errors.New("önce bir hesap bağlayın")
+		}
+		diff, e := reviewInput(c.project, "HEAD")
+		if e != nil {
+			return "", e
+		}
+		if len(diff) == 0 {
+			return `{"approved":true,"report":"İzlenen değişiklik yok"}`, nil
+		}
+		goal := strings.TrimSpace(args.Goal)
+		if goal == "" {
+			goal = "Mevcut yerel değişiklikleri denetle"
+		}
+		ok, report, e := c.review(c.project, goal, diff, agent)
+		if e != nil {
+			return "", e
+		}
+		raw, e := json.Marshal(object{"approved": ok, "report": report})
+		return string(raw), e
 	default:
 		return "", errors.New("tanımsız Neon aracı")
 	}
 }
+
+func mcpTools() []object {
+	return []object{
+		toolSpec("neon_status", "List Neon job IDs and phases in an enabled project", nil, nil, true),
+		toolSpec("neon_queue", "Queue a coding task in Neon. Does not start a stopped queue. A running queue can pick it up.", object{
+			"task":   object{"type": "string", "maxLength": 6000},
+			"agents": object{"type": "integer", "minimum": 0, "maximum": 3, "description": "Optional agent count (0=auto, 1-3)"},
+			"branch": object{"type": "boolean", "description": "Optional isolated neon/<id> Git branch output"},
+		}, []string{"task"}, false),
+		toolSpec("neon_queue_edit", "Edit a queued Neon task's description and optional agent count", object{
+			"id":     object{"type": "string", "description": "Queued Neon task ID"},
+			"task":   object{"type": "string", "maxLength": 6000},
+			"agents": object{"type": "integer", "minimum": 0, "maximum": 3, "description": "Optional agent count (omit to preserve)"},
+		}, []string{"id", "task"}, false),
+		toolSpec("neon_queue_move", "Reorder a queued Neon task in an enabled project", object{
+			"id":        object{"type": "string", "description": "Queued Neon task ID"},
+			"direction": object{"type": "string", "enum": []string{"one", "yukari", "sonraya", "asagi", "basa", "sona"}},
+		}, []string{"id", "direction"}, false),
+		toolSpec("neon_task_detail", "Get structured metadata, specialists, summary, changed files and error for a Neon task ID", object{
+			"id": object{"type": "string", "description": "Neon task ID"},
+		}, []string{"id"}, true),
+		toolSpec("neon_task_diff", "Get sanitized unified diff for a Neon task ID (binary payloads stripped)", object{
+			"id": object{"type": "string", "description": "Neon task ID"},
+		}, []string{"id"}, true),
+		toolSpec("neon_branches", "List isolated neon/* Git branches in an enabled project", nil, nil, true),
+		toolSpec("neon_report", "Get project task summary and 7-day usage metrics without emails or secrets", nil, nil, true),
+		toolSpec("neon_doctor", "Run read-only local Neon diagnostics without exposing emails or secrets", nil, nil, true),
+		toolSpec("neon_memory", "List project memory context or add a decision/task/note", object{
+			"action": object{"type": "string", "enum": []string{"list", "add"}},
+			"kind":   object{"type": "string", "enum": []string{"karar", "gorev", "ekle"}},
+			"text":   object{"type": "string", "maxLength": 1500},
+		}, nil, false),
+		toolSpec("neon_quota", "Check remaining account quotas and switching policy without exposing email addresses", object{
+			"model": object{"type": "string", "maxLength": 64},
+		}, nil, true),
+		toolSpec("neon_review", "Review tracked local Git changes with an independent reviewer agent", object{
+			"goal": object{"type": "string", "maxLength": 1200},
+		}, nil, true),
+	}
+}
+
 func (a *App) serveMCP(src io.Reader, dst io.Writer) error {
 	scan := bufio.NewScanner(src)
 	scan.Buffer(make([]byte, 4096), 1<<20)
@@ -93,7 +344,7 @@ func (a *App) serveMCP(src io.Reader, dst io.Writer) error {
 		case m.Method == "ping":
 			reply["result"] = object{}
 		case m.Method == "tools/list":
-			reply["result"] = object{"tools": []object{description("neon_status", "List Neon job IDs and phases in an enabled project", false), description("neon_queue", "Queue a coding task in Neon. Does not start a stopped queue. A running queue can pick it up.", true)}}
+			reply["result"] = object{"tools": mcpTools()}
 		case m.Method == "tools/call":
 			value, e := a.callTool(m)
 			if e != nil {

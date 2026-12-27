@@ -59,18 +59,24 @@ func (a *App) record(kind string, slot, previous int) {
 	if err != nil {
 		return
 	}
-	defer unlock()
 	entries := a.activities()
 	entries = append([]Activity{{time.Now().UnixMilli(), kind, slot, previous}}, entries[:min(39, len(entries))]...)
 	data, _ := json.Marshal(entries)
 	_ = atomicWrite(filepath.Join(a.root, "activity.json"), data)
+	unlock()
+	if kind == "switched" || kind == "empty" {
+		a.recordDaily(kind, 0)
+	}
 }
 
+const maxRecentProjects = 12
+
 type Preferences struct {
-	Refresh                    int
-	Reveal                     bool
-	Recent                     []string
-	NoBalance, Muted, NoBackup bool
+	Refresh                                 int
+	Reveal                                  bool
+	Recent                                  []string
+	Pinned                                  []string `json:",omitempty"`
+	NoBalance, Muted, NoBackup, PreferQuota bool
 }
 
 func (a *App) preferences() Preferences {
@@ -81,9 +87,18 @@ func (a *App) preferences() Preferences {
 			return Preferences{Refresh: 60, Recent: []string{}}
 		}
 	}
-	if len(prefs.Recent) > 5 {
-		prefs.Recent = prefs.Recent[:5]
+	if len(prefs.Recent) > maxRecentProjects {
+		prefs.Recent = prefs.Recent[:maxRecentProjects]
 	}
+	var pinned []string
+	for _, p := range prefs.Pinned {
+		inRecent := slices.ContainsFunc(prefs.Recent, func(r string) bool { return strings.EqualFold(r, p) })
+		dup := slices.ContainsFunc(pinned, func(x string) bool { return strings.EqualFold(x, p) })
+		if inRecent && !dup && len(pinned) < maxRecentProjects {
+			pinned = append(pinned, p)
+		}
+	}
+	prefs.Pinned = pinned
 	return prefs
 }
 func validRefresh(sec int) bool { return slices.Contains([]int{0, 30, 60, 120, 300}, sec) }
@@ -109,8 +124,22 @@ func (a *App) chooseProject(path string) error {
 	}
 	path = filepath.Clean(path)
 	p := a.preferences()
-	rest := slices.DeleteFunc(p.Recent, func(s string) bool { return strings.EqualFold(path, s) })
-	p.Recent = append([]string{path}, rest[:min(4, len(rest))]...)
+	rest := slices.DeleteFunc(slices.Clone(p.Recent), func(s string) bool { return strings.EqualFold(path, s) })
+	for len(rest) >= maxRecentProjects {
+		drop := -1
+		for i := len(rest) - 1; i >= 0; i-- {
+			if !slices.ContainsFunc(p.Pinned, func(pin string) bool { return strings.EqualFold(pin, rest[i]) }) {
+				drop = i
+				break
+			}
+		}
+		if drop >= 0 {
+			rest = slices.Delete(rest, drop, drop+1)
+		} else {
+			rest = rest[:maxRecentProjects-1]
+		}
+	}
+	p.Recent = append([]string{path}, rest...)
 	return a.savePrefs(p)
 }
 func (a *App) inUse() bool {
@@ -135,6 +164,8 @@ func (a *App) profileBlocked(access uint32) bool {
 }
 
 type PanelState struct {
+	Version                        string
+	Notes                          []projectNote
 	Studio                         board
 	StudioRoot                     string
 	Release                        updateInfo
@@ -152,22 +183,25 @@ type PanelState struct {
 }
 
 func (a *App) state() PanelState {
-	s := PanelState{Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
+	s := PanelState{Version: currentVersion, Active: a.cfg.Active, Auto: !a.cfg.Manual, Busy: a.inUse(), Names: a.cfg.Names, Prefs: a.preferences(), Events: a.activities()}
 	s.Release = a.lastVersion()
 	if len(s.Prefs.Recent) > 0 {
 		p := *a
-		p.project = canonical(s.Prefs.Recent[0])
-		if _, err := os.Stat(filepath.Join(p.project, ".git")); err != nil {
-			if root := repository(p.project); root != "" {
-				p.project = root
-			}
-		}
+		p.project = resolveProject(s.Prefs.Recent[0])
 		s.StudioRoot = p.project
 		s.Studio, _ = p.view()
+		s.Notes, _ = p.readNotes()
 		for i := range s.Studio.Tasks {
 			t := &s.Studio.Tasks[i]
-			t.Task = short(t.Task, 100)
+			if t.Phase != "sırada" {
+				t.Task = short(t.Task, 100)
+			}
 			t.Summary = short(t.Summary, 250)
+			t.Error = short(t.Error, 300)
+			for j := range t.Specialists {
+				t.Specialists[j].Summary = short(t.Specialists[j].Summary, 200)
+				t.Specialists[j].Error = short(t.Specialists[j].Error, 240)
+			}
 			t.Owner = ""
 		}
 	}
@@ -175,6 +209,9 @@ func (a *App) state() PanelState {
 	s.Editing = a.editing()
 	var hubErr error
 	s.Sessions, s.Empty, hubErr = a.liveView()
+	for i := range s.Sessions {
+		s.Sessions[i].Scope = nil
+	}
 	s.HubError = hubErr != nil
 	s.Backups = a.recoveryList()
 	for i, id := range a.cfg.IDs {
@@ -194,6 +231,7 @@ func (a *App) state() PanelState {
 
 type PanelAccount struct {
 	ETA              estimate
+	Trend            TrendSet
 	Slot             int
 	Address, Problem string
 	Ready            bool
@@ -252,19 +290,28 @@ func (a *App) snapshot() (Snapshot, error) {
 		return Snapshot{}, errors.New("hesap listesi değişti, yeniden güncelleyin")
 	}
 	snap.Time = time.Now().UnixMilli()
-	eta := a.meter(snap.Cards, snap.Time)
+	eta, trends := a.meterWithTrends(snap.Cards, snap.Time)
 	for i := range snap.Cards {
 		snap.Cards[i].ETA = eta[i]
+		snap.Cards[i].Trend = trends[i]
+		if snap.Cards[i].Ready {
+			a.recordQuota(snap.Cards[i].Slot, "gemini", snap.Cards[i].Gemini)
+			a.recordQuota(snap.Cards[i].Slot, "claude", snap.Cards[i].Other)
+		}
 	}
 	snap.State = a.state()
 	return snap, nil
 }
 
 type Request struct {
-	Action, Text, Root         string
-	Slot, Seconds              int
-	Value                      bool
-	NoBalance, Muted, NoBackup *bool
+	Action, Text, Root, Kind, ID                string
+	ModelTier, CheckProfile, Name               string
+	Slot, Seconds, Agents                       int
+	DefaultAgents                               *int
+	Value                                       bool
+	NoBalance, Muted, NoBackup, PreferQuota     *bool
+	NoMemory, Blocked                           *bool
+	AllowMCP, NoVisual, ContinueOnError, Branch *bool
 }
 
 // Profile edits require all sessions to finish. A detached account stays

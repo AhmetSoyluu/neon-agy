@@ -18,6 +18,11 @@ const (
 	trayCallback  = 0x8000 + 71
 	menuHide      = 3
 	menuExit      = 4
+	menuLaunch    = 5
+	menuAuto      = 6
+	menuSlot1     = 11
+	menuSlot2     = 12
+	menuSlot3     = 13
 	wmTimer       = 0x0113
 	wmClose       = 0x0010
 	wmDestroy     = 0x0002
@@ -172,6 +177,47 @@ func (t *trayHost) newMenu() uintptr {
 	addMenuEntry(menu, 0x800, 0, "")
 	addMenuEntry(menu, 0, 1, "Hesap Merkezi’ni aç")
 	addMenuEntry(menu, 0, 2, "Kotaları yenile")
+	if t.app != nil {
+		a := *t.app
+		if a.load() == nil {
+			busy := a.inUse()
+			editing := a.editing()
+			prefs := a.preferences()
+			bound := 0
+			for _, id := range a.cfg.IDs {
+				if id != "" {
+					bound++
+				}
+			}
+			addMenuEntry(menu, 0x800, 0, "")
+			launchFlags := uintptr(0)
+			if editing || bound == 0 || len(prefs.Recent) == 0 {
+				launchFlags = 1
+			}
+			addMenuEntry(menu, launchFlags, menuLaunch, "Terminali aç")
+			autoFlags := uintptr(0)
+			if !a.cfg.Manual {
+				autoFlags |= 0x8
+			}
+			if busy {
+				autoFlags |= 1
+			}
+			addMenuEntry(menu, autoFlags, menuAuto, "Otomatik geçiş")
+			for n := 1; n <= slots; n++ {
+				if a.cfg.IDs[n-1] == "" {
+					continue
+				}
+				flags := uintptr(0)
+				if a.cfg.Active == n {
+					flags |= 0x8
+				}
+				if busy {
+					flags |= 1
+				}
+				addMenuEntry(menu, flags, uintptr(menuSlot1+n-1), fmt.Sprintf("Hesap %d", n))
+			}
+		}
+	}
 	addMenuEntry(menu, 0x800, 0, "")
 	addMenuEntry(menu, 0, menuHide, "Yalnızca simgeyi kapat")
 	addMenuEntry(menu, 0x800, 0, "")
@@ -198,17 +244,54 @@ func (t *trayHost) menu() {
 	// TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_RIGHTALIGN
 	command, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, 0x18a, uintptr(pt.X), uintptr(pt.Y), 0, t.window, 0)
 	user32.NewProc("PostMessageW").Call(t.window, 0, 0, 0)
+	showErr := func(err error) {
+		if err != nil {
+			windows.MessageBox(windows.HWND(t.window), winText(err.Error()), winText(desktopTitle), windows.MB_ICONERROR)
+		}
+	}
 	switch command {
 	case 1:
 		t.open(false)
 	case 2:
 		t.open(true)
+	case menuLaunch:
+		if t.app != nil {
+			a := *t.app
+			if err := a.load(); err != nil {
+				showErr(err)
+			} else {
+				showErr(a.launchProject(false))
+			}
+		}
+	case menuAuto:
+		if t.app != nil {
+			a := *t.app
+			if err := a.load(); err != nil {
+				showErr(err)
+			} else if err = a.change(Request{Action: "auto", Value: a.cfg.Manual}); err != nil {
+				showErr(err)
+			} else {
+				t.sync()
+				signalRefresh()
+			}
+		}
+	case menuSlot1, menuSlot2, menuSlot3:
+		if t.app != nil {
+			a := *t.app
+			slot := int(command-menuSlot1) + 1
+			if err := a.load(); err != nil {
+				showErr(err)
+			} else if err = a.change(Request{Action: "select", Slot: slot}); err != nil {
+				showErr(err)
+			} else {
+				t.sync()
+				signalRefresh()
+			}
+		}
 	case menuHide:
 		user32.NewProc("PostMessageW").Call(t.window, wmClose, 0, 0)
 	case menuExit:
-		if err := signalExit(exitEvent); err != nil {
-			windows.MessageBox(windows.HWND(t.window), winText(err.Error()), winText(desktopTitle), windows.MB_ICONERROR)
-		}
+		showErr(signalExit(exitEvent))
 	}
 }
 func (t *trayHost) proc(hwnd, msg, wp, lp uintptr) uintptr {

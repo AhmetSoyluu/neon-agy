@@ -119,7 +119,7 @@ func dispatch(args []string) error {
 	if command == "mcp" {
 		return a.mcp(args[1:])
 	}
-	if command != "durum" {
+	if command != "durum" && command != "doktor" {
 		acquire := a.sessionLock
 		switch command {
 		case "sec", "giris", "yenile", "kur":
@@ -136,6 +136,13 @@ func dispatch(args []string) error {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "doktor":
+			repo := repository(a.cwd)
+			a.project = repo
+			if a.project == "" {
+				a.project = canonical(a.cwd)
+			}
+			return a.doctorCommand(args[1:])
 		case "durum":
 			if len(args) == 1 {
 				return a.status("")
@@ -201,7 +208,7 @@ func dispatch(args []string) error {
 	switch command {
 	case "sikistir":
 		return a.compact(args[1:])
-	case "auto", "kuyruk", "gecmis", "geri", "proje", "ozet", "model", "guncelle", "telefon", "gorsel", "denetle", "tahmin":
+	case "auto", "kuyruk", "dal", "sablon", "şablon", "rapor", "gecmis", "geri", "proje", "temizle", "ozet", "model", "guncelle", "telefon", "gorsel", "denetle", "tahmin":
 		ctx, stop := signal.NotifyContext(lifetime, os.Interrupt)
 		defer stop()
 		lifetime = ctx
@@ -266,21 +273,26 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
-  neon auto "Görev"           Planla, uzmanlara böl, test et, düzelt ve incele
-  neon kuyruk                 liste, ekle "Görev", baslat, duraklat, devam, iptal ID, kurtar ID, dogrula ID
+  neon auto [--ajan 1|2|3|otomatik] [--dal] "Görev"   Planla, uzmanlara böl, test et, düzelt ve incele
+  neon kuyruk                 liste, ekle [--ajan ...] [--dal] "Görev", duzenle ID, one ID, temizle, baslat, duraklat, devam, tekrarla ID, iptal ID, kurtar ID, dogrula ID
+  neon dal                    liste, uygula ID, sil ID — İzole neon/* dallarını yönet
+  neon sablon                 liste, ekle AD [--ajan ...] [--dal] "Görev", kuyruk AD, calistir AD, sil AD
+  neon rapor [--json|--md]    Proje görev özeti ve 7 günlük kullanım raporu
+  neon doktor [--json] [--duzelt]  Kurulum, CLI kancaları, medya araçları ve disk durumunu denetle/onar
+  neon temizle [--kuru|--tumu] Eski çalışma alanlarını, yamaları, önizlemeleri ve kontrol noktalarını temizle
   neon gecmis                 Projenin zaman çizelgesi ve değişiklik kimlikleri
   neon geri ID                Doğrulanmış değişiklik grubunu geri al
   neon sikistir [geri]        Son boşta olan konuşmayı yedekli sıkıştır
   neon ozet                   Oturum için kısa proje özeti
-  neon proje                  İzin, hafıza ve otomasyon ayarları
+  neon proje                  İzin, hafıza, otomasyon, ajan, model, kontrol (test|siki), görsel ve devam ayarları
   neon model "Görev"          Kurulu modellerden öneri al
   neon tahmin                 Son ölçümlerden tahmini kalan süreyi gör
   neon denetle                Yerel değişiklikleri bağımsız ajana incelet
   neon gorsel [KLASÖR]        Yerel index.html sayfasını iki boyutta görüntüle
   neon telefon                Mobil erişim ve eşleştirme komutları
   neon mcp                    Claude Code ve Codex için stdio sunucusu
-  neon guncelle               GitHub sürümünü kontrol et
-  neon swarm "Görev"          Üç ayrı Git çalışma alanında planla, uygula ve sına
+  neon guncelle [dogrula ZIP] GitHub sürümünü denetle veya indirilen paketin SHA-256 özetini doğrula
+  neon swarm [--ajan ...] [--dal] "Görev"   Ayrı Git çalışma alanlarında planla, uygula ve sına
   neon hafiza                 Projenin notlarını, kararlarını ve görevlerini göster
   neon hafiza karar "Not"     Proje hafızasına karar yaz (ekle, gorev, bitti, sil)
   neon checkpoint             Git kontrol noktası oluştur (liste, ac KİMLİK)

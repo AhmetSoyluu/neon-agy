@@ -136,3 +136,27 @@ func TestTrayShellIntegration(t *testing.T) {
 	}()
 	assertDot(waiting)
 }
+
+func TestTrayQuickActionsMenu(t *testing.T) {
+	a := boundTestApp(t)
+	host := trayHost{app: a, current: monitorState{Headline: "Neon", Detail: "Test"}}
+	menu := host.newMenu()
+	if menu == 0 {
+		t.Fatal("could not create native menu")
+	}
+	defer user32.NewProc("DestroyMenu").Call(menu)
+	for _, entry := range []struct {
+		id    uintptr
+		label string
+	}{{menuLaunch, "Terminali aç"}, {menuAuto, "Otomatik geçiş"}, {menuSlot1, "Hesap 1"}, {menuSlot2, "Hesap 2"}, {menuSlot3, "Hesap 3"}} {
+		var buf [96]uint16
+		n, _, _ := user32.NewProc("GetMenuStringW").Call(menu, entry.id, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+		if n == 0 || windows.UTF16ToString(buf[:]) != entry.label {
+			t.Fatalf("missing quick action %d: got %q want %q", entry.id, windows.UTF16ToString(buf[:]), entry.label)
+		}
+	}
+	launchFlags, _, _ := user32.NewProc("GetMenuState").Call(menu, menuLaunch, 0)
+	if launchFlags&1 == 0 {
+		t.Fatal("expected Terminali aç disabled without recent project")
+	}
+}

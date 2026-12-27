@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -44,44 +45,141 @@ func chooseModel(list, task string) string {
 	}
 	return ""
 }
+func chooseModelTier(list, task, tier string) string {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	if t == "low" || t == "medium" || t == "high" {
+		for _, row := range strings.Split(list, "\n") {
+			fields := strings.Fields(row)
+			if len(fields) > 0 && strings.HasPrefix(fields[0], "gemini-") && strings.HasSuffix(fields[0], "-"+t) {
+				return fields[0]
+			}
+		}
+	}
+	return chooseModel(list, task)
+}
 func (a *App) selectModel(task string) string {
+	return a.selectModelFor(task, "")
+}
+func (a *App) selectModelFor(task, tier string) string {
 	raw, e := a.query(a.cfg.Active, "models")
 	if e == nil {
-		if m := chooseModel(string(raw), task); m != "" {
+		if m := chooseModelTier(string(raw), task, tier); m != "" {
 			return m
 		}
 	}
 	fmt.Fprintln(os.Stderr, "  Neon • Model listesi yok, CLI varsayılanı kullanılacak.")
 	return ""
 }
-func (a *App) review(dir, goal string, diff []byte, agent swarmAgent) (bool, string, error) {
-	if len(diff) > 144000 {
-		return false, "", errors.New("yama 144 KB inceleme sınırını aşıyor. Daha küçük görevlere bölün")
+func splitOversizedDiff(header, body []byte, limit int) [][]byte {
+	var out [][]byte
+	useHeader := len(header) > 0 && len(header) < limit/2
+	budget := limit
+	if useHeader {
+		budget = limit - len(header)
 	}
-	if len(diff) > 18000 {
-		var summary []string
-		for len(diff) > 0 {
-			n := min(len(diff), 18000)
-			if n < len(diff) {
-				if split := bytes.LastIndexByte(diff[:n], '\n'); split > 9000 {
-					n = split + 1
-				}
-				for n > 0 && !utf8.RuneStart(diff[n]) {
+	for len(body) > 0 {
+		n := min(len(body), budget)
+		if n < len(body) {
+			if split := bytes.LastIndexByte(body[:n], '\n'); split > budget/2 {
+				n = split + 1
+			} else if split >= 0 {
+				n = split + 1
+			} else {
+				for n > 0 && !utf8.RuneStart(body[n]) {
 					n--
 				}
 			}
-			if n == 0 {
-				return false, "", errors.New("UTF-8 yama gerekli")
-			}
-			ok, report, e := a.review(dir, "Büyük yamanın yalnız bu bölümünü değerlendir. "+goal, diff[:n], agent)
-			if e != nil || !ok {
-				return false, report, e
-			}
-			summary = append(summary, report)
-			diff = diff[n:]
 		}
-		return true, short(strings.Join(summary, " • "), 1200), nil
+		if n == 0 {
+			break
+		}
+		piece := body[:n]
+		if useHeader {
+			merged := make([]byte, 0, len(header)+len(piece))
+			merged = append(merged, header...)
+			merged = append(merged, piece...)
+			piece = merged
+		}
+		out = append(out, piece)
+		body = body[n:]
 	}
+	return out
+}
+
+func splitAtMarker(src []byte, marker []byte) [][]byte {
+	var parts [][]byte
+	for len(src) > 0 {
+		idx := bytes.Index(src, marker)
+		if idx < 0 {
+			parts = append(parts, src)
+			break
+		}
+		parts = append(parts, src[:idx+1])
+		src = src[idx+1:]
+	}
+	return parts
+}
+
+func splitDiffChunks(diff []byte, limit int) [][]byte {
+	if limit <= 0 || len(diff) <= limit {
+		return [][]byte{diff}
+	}
+	files := splitAtMarker(diff, []byte("\ndiff --git "))
+	var chunks [][]byte
+	var current []byte
+	flush := func() {
+		if len(current) > 0 {
+			chunks = append(chunks, current)
+			current = nil
+		}
+	}
+	for _, section := range files {
+		if len(section) <= limit {
+			if len(current) > 0 && len(current)+len(section) > limit {
+				flush()
+			}
+			current = append(current, section...)
+			continue
+		}
+		flush()
+		firstHunk := bytes.Index(section, []byte("\n@@ "))
+		if firstHunk >= 0 && firstHunk+1 < limit/2 {
+			header := section[:firstHunk+1]
+			hunks := splitAtMarker(section[firstHunk+1:], []byte("\n@@ "))
+			var hunkChunk []byte
+			flushHunk := func() {
+				if len(hunkChunk) > 0 {
+					chunks = append(chunks, hunkChunk)
+					hunkChunk = nil
+				}
+			}
+			for _, hunk := range hunks {
+				if len(header)+len(hunk) > limit {
+					flushHunk()
+					chunks = append(chunks, splitOversizedDiff(header, hunk, limit)...)
+					continue
+				}
+				if len(hunkChunk) == 0 {
+					hunkChunk = append(hunkChunk, header...)
+					hunkChunk = append(hunkChunk, hunk...)
+				} else if len(hunkChunk)+len(hunk) <= limit {
+					hunkChunk = append(hunkChunk, hunk...)
+				} else {
+					flushHunk()
+					hunkChunk = append(hunkChunk, header...)
+					hunkChunk = append(hunkChunk, hunk...)
+				}
+			}
+			flushHunk()
+			continue
+		}
+		chunks = append(chunks, splitOversizedDiff(nil, section, limit)...)
+	}
+	flush()
+	return chunks
+}
+
+func (a *App) reviewChunk(dir, goal string, diff []byte, agent swarmAgent) (bool, string, error) {
 	reviewer := *a
 	reviewer.cwd = dir
 	reviewer.specialty = "Bağımsız inceleme"
@@ -90,6 +188,110 @@ func (a *App) review(dir, goal string, diff []byte, agent swarmAgent) (bool, str
 		return false, "", e
 	}
 	return parseVerdict(reply)
+}
+
+func (a *App) review(dir, goal string, diff []byte, agent swarmAgent) (bool, string, error) {
+	if len(diff) > 144000 {
+		return false, "", errors.New("yama 144 KB inceleme sınırını aşıyor. Daha küçük görevlere bölün")
+	}
+	if !utf8.Valid(diff) {
+		return false, "", errors.New("UTF-8 yama gerekli")
+	}
+	chunks := splitDiffChunks(diff, 18000)
+	if len(chunks) == 1 {
+		return a.reviewChunk(dir, goal, chunks[0], agent)
+	}
+	var summary []string
+	for i, chunk := range chunks {
+		chunkGoal := fmt.Sprintf("Büyük yamanın yalnız %d/%d bölümünü değerlendir. %s", i+1, len(chunks), goal)
+		ok, report, e := a.reviewChunk(dir, chunkGoal, chunk, agent)
+		if e != nil || !ok {
+			return false, report, e
+		}
+		summary = append(summary, report)
+	}
+	return true, short(strings.Join(summary, " • "), 1200), nil
+}
+
+type taskPatchView struct {
+	Patch     string
+	Files     []string
+	Truncated bool
+}
+
+func sanitizePatchText(raw []byte, maxBytes int) (string, bool) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	var b strings.Builder
+	skipBinary := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			skipBinary = false
+		}
+		if skipBinary {
+			continue
+		}
+		if line == "GIT binary patch" {
+			b.WriteString("(ikili dosya değişikliği)\n")
+			skipBinary = true
+			continue
+		}
+		for _, r := range line {
+			if (r < 32 && r != '\t') || r == 127 {
+				continue
+			}
+			b.WriteRune(r)
+		}
+		if i < len(lines)-1 {
+			b.WriteByte('\n')
+		}
+	}
+	cleaned := b.String()
+	if maxBytes <= 0 || len(cleaned) <= maxBytes {
+		return cleaned, false
+	}
+	cut := maxBytes
+	if split := strings.LastIndexByte(cleaned[:cut], '\n'); split > maxBytes/2 {
+		cut = split + 1
+	} else {
+		for cut > 0 && !utf8.RuneStart(cleaned[cut]) {
+			cut--
+		}
+	}
+	return cleaned[:cut], true
+}
+
+func (a *App) taskDiff(id string) (taskPatchView, error) {
+	if !checkpointID.MatchString(id) {
+		return taskPatchView{}, errors.New("geçersiz görev kimliği")
+	}
+	b, e := a.view()
+	if e != nil {
+		return taskPatchView{}, e
+	}
+	t := b.find(id)
+	if t == nil {
+		return taskPatchView{}, errors.New("görev bulunamadı")
+	}
+	var v verifiedPatch
+	if loadPrivate(a.patchFile(id), &v) == nil && len(v.Patch) > 0 {
+		patch, truncated := sanitizePatchText(v.Patch, 96000)
+		return taskPatchView{Patch: patch, Files: v.Files, Truncated: truncated}, nil
+	}
+	if checkpointID.MatchString(t.Workspace) && t.Base != "" {
+		dir := filepath.Join(a.root, "swarm", t.Workspace, "combined")
+		if strings.EqualFold(canonical(dir), dir) {
+			expected, e1 := gitText(a.project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			common, e2 := gitText(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			if e1 == nil && e2 == nil && strings.EqualFold(expected, common) && strings.EqualFold(repository(dir), dir) && !strings.EqualFold(dir, a.project) {
+				if raw, x := reviewInput(dir, t.Base); x == nil && len(raw) > 0 {
+					patch, truncated := sanitizePatchText(raw, 96000)
+					return taskPatchView{Patch: patch, Files: t.Files, Truncated: truncated}, nil
+				}
+			}
+		}
+	}
+	return taskPatchView{}, errors.New("bu görev için kayıtlı yama bulunamadı")
 }
 func parseVerdict(reply string) (bool, string, error) {
 	var v verdict
@@ -155,13 +357,18 @@ func (l *tailLog) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-func verifyWithLog(dir string) error {
-	var tail tailLog
-	e := runChecks(dir, io.MultiWriter(os.Stdout, &tail))
-	if e != nil {
-		return fmt.Errorf("%w %s", e, string(tail))
+func verifyWithLogFor(profile string) func(string) error {
+	return func(dir string) error {
+		var tail tailLog
+		e := runChecksFor(dir, profile, io.MultiWriter(os.Stdout, &tail))
+		if e != nil {
+			return fmt.Errorf("%w %s", e, string(tail))
+		}
+		return nil
 	}
-	return nil
+}
+func verifyWithLog(dir string) error {
+	return verifyWithLogFor("test")(dir)
 }
 func (a *App) quality(dir, base string, check func(string) error) ([]byte, []string, error) {
 	b, e := a.view()
@@ -203,7 +410,7 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 			if err = a.stage("Test ve biçim kontrolü tamamlandı"); err != nil {
 				return nil, nil, err
 			}
-			if visual != "" || staticRoot(dir) != "" {
+			if !b.NoVisual && (visual != "" || staticRoot(dir) != "") {
 				if err = a.stage("Görsel inceleme"); err != nil {
 					return nil, nil, err
 				}
@@ -229,7 +436,7 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 					if x != nil || !bytes.Equal(verified, patch) || !slices.Equal(paths, names) {
 						return nil, nil, errors.New("test veya inceleme sırasında yama değişti")
 					}
-					if b.NoMemory || secretLine.MatchString(report) {
+					if b.NoMemory || hasSecret(report) {
 						report = ""
 					}
 					if x = a.update(t.ID, "Denetim geçti", func(item *taskItem) { item.Summary = report }); x != nil {
@@ -425,6 +632,9 @@ func (a *App) undo(id string) error {
 	if t == nil || t.Phase != "tamamlandı" || t.Owner != "" {
 		return errors.New("tamamlanmış görev gerekli")
 	}
+	if t.Branch != "" || t.BranchOnly {
+		return errors.New("dal modundaki görev çalışma ağacını değiştirmediği için geri alınamaz")
+	}
 	if e = a.applyVerified(id, true); e != nil {
 		return e
 	}
@@ -448,7 +658,12 @@ func (a *App) restoreRun(id string) error {
 	if e = a.applyVerified(id, false); e != nil {
 		return e
 	}
-	return a.update(id, "Kesintiden kurtarıldı", func(t *taskItem) { t.Phase = "tamamlandı"; t.Owner = "" })
+	return a.update(id, "Kesintiden kurtarıldı", func(t *taskItem) {
+		t.Phase = "tamamlandı"
+		t.Owner = ""
+		t.Error = ""
+		t.Finished = time.Now().UnixMilli()
+	})
 }
 
 // Re-run only the quality gates on an existing merged workspace. No plan,
@@ -457,6 +672,9 @@ func (a *App) recheck(id, workspace string, agent swarmAgent, check func(string)
 	b, e := a.view()
 	if e != nil {
 		return e
+	}
+	if check == nil {
+		check = verifyWithLogFor(b.CheckProfile)
 	}
 	t := b.find(id)
 	if !checkpointID.MatchString(id) || t == nil || b.Blocked || t.Owner != "" || (t.Phase != "başarısız" && t.Phase != "kesildi") {
@@ -513,6 +731,9 @@ func (a *App) recheck(id, workspace string, agent swarmAgent, check func(string)
 	}
 	if a.cli != "" {
 		worker.flow.model = a.selectModel(t.Task)
+		if worker.flow.model != "" {
+			_ = a.update(id, "", func(x *taskItem) { x.Model = worker.flow.model })
+		}
 	}
 	patch, names, e := worker.quality(dir, head, check)
 	if e == nil {
@@ -525,7 +746,12 @@ func (a *App) recheck(id, workspace string, agent swarmAgent, check func(string)
 	if e != nil {
 		phase = "başarısız"
 	}
-	err := a.update(id, phase, func(x *taskItem) { x.Phase = phase; x.Owner = "" })
+	err := a.update(id, phase, func(x *taskItem) {
+		x.Phase = phase
+		x.Owner = ""
+		x.Finished = time.Now().UnixMilli()
+		x.Error = sanitizeError(e)
+	})
 	if e != nil {
 		worker.alert("error", 0)
 		return e
