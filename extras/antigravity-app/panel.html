@@ -139,7 +139,23 @@ input[type=checkbox] { accent-color: var(--mint) }
 #result { gap: 5px; margin-bottom: 5px }
 #result.warn strong { color: var(--warn) }
 #result:empty { display: none }
+#queue { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: auto; padding: 3px; margin: -3px }
+#queueForm, #queueList {
+  flex-shrink: 0; display: grid; grid-template-columns: minmax(0,1fr);
+  gap: 10px; background: var(--surface); border: 1px solid var(--edge);
+  border-radius: 15px; padding: clamp(12px, 2vw, 18px);
+}
+#queueList:empty { display: none }
+.queueRow { display: grid; grid-template-columns: 2fr 1fr; gap: 12px }
+.queueItem { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--edge) }
+.queueItem:first-child { border-top: 0; padding-top: 0 }
+.queueItem:last-child { padding-bottom: 0 }
+.queueBadge { font-size: 11px; color: var(--mint); background: var(--tint); padding: 1px 7px; border-radius: 6px }
+.queueBadge.warn { color: var(--warn); background: var(--soft) }
+#queueTask { min-height: 49px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--bg) }
+#queueTask:focus { outline: 2px solid var(--mint); outline-offset: 2px }
 @media (max-width: 560px) {
+  .queueRow { grid-template-columns: 1fr }
   main { min-height: 565px; gap: 11px; padding: 12px }
   header small, .shortcut { display: none }
   .quota { padding: 7px 12px 11px }
@@ -182,6 +198,7 @@ input[type=checkbox] { accent-color: var(--mint) }
     <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
     <symbol id="bubble" viewBox="0 0 24 24"><path d="M15 19H9l-5 3v-5a8 8 0 0 1-2-5v-1a8.5 8.5 0 0 1 8.5-8.5h3A8.5 8.5 0 0 1 22 11a8 8 0 0 1-7 8Z"/><path d="M8 9h8m-8 4h5"/></symbol>
     <symbol id="mediaIcon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+    <symbol id="listIcon" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
   </defs>
 </svg>
 <main>
@@ -207,6 +224,7 @@ input[type=checkbox] { accent-color: var(--mint) }
     <div class="switcher" role="group" aria-label="Çalışma alanı">
       <button id="chatTab" type="button" aria-pressed="true" aria-controls="chat"><svg class="i"><use href="#bubble"/></svg>Sohbet</button>
       <button id="mediaTab" type="button" aria-pressed="false" aria-controls="media"><svg class="i"><use href="#mediaIcon"/></svg>Medya</button>
+      <button id="queueTab" type="button" aria-pressed="false" aria-controls="queue"><svg class="i"><use href="#listIcon"/></svg>Kuyruk</button>
     </div>
     <button id="new" type="button" title="Yeni sohbet başlat" aria-label="Yeni sohbet" disabled><svg class="i"><use href="#plus"/></svg><span class="compact">Yeni sohbet</span></button>
   </div>
@@ -250,6 +268,26 @@ input[type=checkbox] { accent-color: var(--mint) }
       <small id="consent">Gönderdiğinde seçilen kesit ve sorun Google’a iletilir.</small>
     </form>
     <div id="result" role="status"></div>
+  </section>
+  <section id="queue" aria-label="Görev kuyruğu" hidden>
+    <form id="queueForm">
+      <div class="queueRow">
+        <label>Git projesi klasörü<input id="queueProject" list="queueProjects" placeholder="C:\Projeler\örnek" autocomplete="off" spellcheck="false" maxlength="1024" required><datalist id="queueProjects"></datalist></label>
+        <label>Uzman sayısı<select id="queueAgents">
+          <option value="0">Otomatik (1–3)</option><option value="1">1 uzman</option><option value="2">2 uzman</option><option value="3">3 uzman</option>
+        </select></label>
+      </div>
+      <label>Görev<textarea id="queueTask" rows="3" placeholder="MCP açık Git projesine eklenecek görev…" maxlength="6000"></textarea></label>
+      <label class="row"><input id="queueBranch" type="checkbox">Değişiklikleri ayrı yerel Git dalına yaz (--dal)</label>
+      <div class="row between">
+        <small id="queueState" role="status">Önce projede 'neon proje mcp ac' etkinleştirin.</small>
+        <div class="row">
+          <button class="outline" id="queueCheck" type="button" disabled>Durumu gör</button>
+          <button class="primary" id="queueAdd" type="submit" disabled>Kuyruğa ekle</button>
+        </div>
+      </div>
+    </form>
+    <div id="queueList" role="status"></div>
   </section>
   <footer>Bu panel Neon hesaplarını kullanır. Antigravity’nin kendi sohbet hesabı değişmez.</footer>
 </main>
@@ -428,29 +466,40 @@ input[type=checkbox] { accent-color: var(--mint) }
     finally { $("manage").disabled = false; }
   };
 
-  function switchTab(media) {
-    $("chat").hidden = media;
-    $("new").hidden = media;
-    $("media").hidden = !media;
-    $("chatTab").setAttribute("aria-pressed", String(!media));
-    $("mediaTab").setAttribute("aria-pressed", String(media));
-    if (media) $("source").focus();
+  function switchTab(name) {
+    $("chat").hidden = name !== "chat";
+    $("new").hidden = name !== "chat";
+    $("media").hidden = name !== "media";
+    $("queue").hidden = name !== "queue";
+    $("chatTab").setAttribute("aria-pressed", String(name === "chat"));
+    $("mediaTab").setAttribute("aria-pressed", String(name === "media"));
+    $("queueTab").setAttribute("aria-pressed", String(name === "queue"));
+    if (name === "media") $("source").focus();
+    else if (name === "queue") $("queueProject").focus();
     else { $("message").focus(); $("thread").scrollTop = $("thread").scrollHeight; }
   }
-  $("chatTab").onclick = () => switchTab(false);
-  $("mediaTab").onclick = () => switchTab(true);
+  $("chatTab").onclick = () => switchTab("chat");
+  $("mediaTab").onclick = () => switchTab("media");
+  $("queueTab").onclick = () => switchTab("queue");
 
   function controls() {
     const blocked = !connected || !!workload;
+    const hasProject = !!$("queueProject").value.trim();
     $("ask").disabled = blocked || !$("message").value.trim();
     $("new").disabled = workload === "chat" || !$("welcome").hidden;
     $("plan").disabled = blocked || !$("source").value.trim();
     $("analyze").disabled = $("plan").disabled || !$("question").value.trim();
+    $("queueCheck").disabled = blocked || !hasProject;
+    $("queueAdd").disabled = blocked || !hasProject || !$("queueTask").value.trim();
     $("sending").textContent = workload === "chat" ? "Neon yanıtlıyor…" :
-      workload === "media" ? "Medya işlemi sürüyor…" : "Yeni satır için Shift + Enter";
+      workload === "media" ? "Medya işlemi sürüyor…" :
+      workload === "queue" ? "Kuyruk güncelleniyor…" : "Yeni satır için Shift + Enter";
     $("sending").classList.toggle("shortcut", !workload);
     if (workload !== "media") $("mediaState").textContent = workload === "chat"
-      ? "Sohbet yanıtı bekleniyor…" : "Planlama model kotası kullanmaz.";
+      ? "Sohbet yanıtı bekleniyor…" : workload === "queue"
+      ? "Kuyruk işlemi sürüyor…" : "Planlama model kotası kullanmaz.";
+    if (workload !== "queue") $("queueState").textContent = workload
+      ? "Diğer işlem bekleniyor…" : "Önce projede 'neon proje mcp ac' etkinleştirin.";
   }
 
   function message(kind, text, slot) {
@@ -576,6 +625,117 @@ input[type=checkbox] { accent-color: var(--mint) }
     }
   };
 
+  const QUEUE_KEY = "neonQueueProjects";
+  function readRecentProjects() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      return Array.isArray(raw) ? raw.filter(p => typeof p === "string" && p.trim()).slice(0, 8) : [];
+    } catch { return []; }
+  }
+  function saveRecentProject(project) {
+    const clean = String(project || "").trim();
+    if (!clean) return;
+    const next = [clean, ...readRecentProjects().filter(p => p.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(next)); } catch {}
+    renderProjectOptions(next);
+  }
+  function renderProjectOptions(list = readRecentProjects()) {
+    const opts = list.map(p => {
+      const opt = element("option");
+      opt.value = p;
+      return opt;
+    });
+    $("queueProjects").replaceChildren(...opts);
+    if (!$("queueProject").value && list.length) $("queueProject").value = list[0];
+  }
+  renderProjectOptions();
+
+  $("queueProject").oninput = controls;
+  $("queueTask").oninput = controls;
+  function renderQueue(data) {
+    const list = $("queueList");
+    const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    if (!tasks.length) {
+      list.replaceChildren(element("p", "Bu projede kayıtlı görev yok."));
+      return;
+    }
+    const queued = tasks.filter(x => x.phase === "sırada");
+    const firstId = queued.length ? queued[queued.length - 1].id : "";
+    const items = tasks.map(t => {
+      const card = element("div", "", "queueItem");
+      const head = element("div", "", "row between");
+      head.append(element("span", t.phase || "bilinmiyor", "queueBadge"));
+      const right = element("div", "", "row");
+      right.append(element("small", t.id || ""));
+      if (t.phase === "sırada" && t.id && t.id !== firstId) {
+        const up = element("button", "Öne al", "outline");
+        up.type = "button";
+        up.disabled = !connected || !!workload;
+        up.onclick = () => runQueue("move", {id: t.id, direction: "one"});
+        right.append(up);
+      }
+      head.append(right);
+      card.append(head);
+      const meta = [];
+      if (t.model) meta.push(t.model);
+      if (t.agents > 0) meta.push(t.agents + " uzman");
+      if (t.branch) meta.push(t.branch + (t.branch_applied ? " (uygulandı)" : t.branch_deleted ? " (silindi)" : ""));
+      if (Array.isArray(t.files) && t.files.length) meta.push(t.files.length + " dosya");
+      if (Array.isArray(t.specialists) && t.specialists.length) meta.push(t.specialists.map(s => s.Role).filter(Boolean).join(", "));
+      if (meta.length) card.append(element("small", meta.join(" · ")));
+      if (t.summary) card.append(element("p", t.summary));
+      if (t.error) card.append(element("p", t.error));
+      return card;
+    });
+    list.replaceChildren(...items);
+  }
+  async function runQueue(action, extra = {}) {
+    const project = $("queueProject").value.trim();
+    const task = $("queueTask").value.trim();
+    if (!connected || workload || !project || (action === "add" && !task)) return;
+    workload = "queue";
+    notice("");
+    $("queueList").classList.remove("warn");
+    $("queueState").textContent = action === "add" ? "Görev ekleniyor…" : action === "move" ? "Sıra güncelleniyor…" : "Durum okunuyor…";
+    for (const field of $("queueForm").querySelectorAll("input, select, textarea")) field.disabled = true;
+    controls();
+    try {
+      const args = {project, action, ...extra};
+      if (action === "add") {
+        args.task = task;
+        args.agents = Number($("queueAgents").value || 0);
+        if ($("queueBranch").checked) args.branch = true;
+      }
+      const data = await call("neon_kuyruk", args, 45000);
+      saveRecentProject(project);
+      if (action === "add" || action === "move") {
+        if (action === "add") {
+          $("queueTask").value = "";
+          $("queueBranch").checked = false;
+        }
+        $("queueState").textContent = data.message || (action === "add" ? "Görev sıraya eklendi." : "Sıra güncellendi.");
+        const status = await call("neon_kuyruk", {project, action: "status"}, 45000);
+        renderQueue(status);
+      } else {
+        renderQueue(data);
+        $("queueState").textContent = (data.tasks?.length || 0) + " görev listelendi.";
+      }
+    } catch (error) {
+      $("queueList").classList.add("warn");
+      $("queueList").replaceChildren(element("strong", "İşlem durdu"), element("p", error.message));
+      $("queueState").textContent = "Kuyruk okunamadı.";
+    } finally {
+      workload = "";
+      for (const field of $("queueForm").querySelectorAll("input, select, textarea")) field.disabled = false;
+      controls();
+    }
+  }
+  $("queueCheck").onclick = () => runQueue("status");
+  $("queueForm").onsubmit = event => {
+    event.preventDefault();
+    runQueue("add");
+  };
+
   async function initialize() {
     accountRows();
     controls();
@@ -585,7 +745,7 @@ input[type=checkbox] { accent-color: var(--mint) }
     }
     try {
       const state = await rpc("ui/initialize", {
-        protocolVersion: "2026-01-26", appInfo: {name: "Neon", version: "1.0.0"},
+        protocolVersion: "2026-01-26", appInfo: {name: "Neon", version: "4.4.0"},
         appCapabilities: {availableDisplayModes: ["inline", "fullscreen", "pip"]}
       }, 15000);
       hostContext(state?.hostContext);

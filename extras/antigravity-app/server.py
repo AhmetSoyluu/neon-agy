@@ -21,6 +21,9 @@ MIME = "text/html;profile=mcp-app"
 AG_UI = "com.google.antigravity/ui"
 MCP_UI = "io.modelcontextprotocol/ui"
 MODEL = "gemini-4-neon-high"
+VERSION = "4.4.0"
+MODEL_RE = re.compile(r"^gemini-[a-z0-9.-]{1,80}$")
+TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$")
 MAX_BYTES = 1024 * 1024
 MAX_ANSWER = 64000
 MEDIA = {".mp4", ".mov", ".webm", ".mkv", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".avi"}
@@ -83,6 +86,15 @@ TOOLS = [
          "Only report verified findings for the interval returned.", media_fields, ("source", "send")),
     tool("neon_medya", "Neon medya", "Analyze the user's chosen local recording or YouTube link.",
          media_fields, ("source", "send"), private=True),
+    tool("neon_kuyruk", "Neon görev kuyruğu", "Inspect, add, edit, or reorder tasks in an MCP-enabled Git project's Neon queue.",
+         {"project": {"type": "string", "minLength": 3, "maxLength": 1024},
+          "action": {"type": "string", "enum": ["status", "add", "move", "edit"]},
+          "id": {"type": "string", "pattern": "^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$"},
+          "direction": {"type": "string", "enum": ["one", "sonraya", "basa", "sona"]},
+          "task": {"type": "string", "minLength": 1, "maxLength": 6000},
+          "agents": {"type": "integer", "minimum": 0, "maximum": 3},
+          "branch": {"type": "boolean"}},
+         ("project", "action"), private=True),
     tool("neon_panel", "Hesapları yönet", "Open the installed Neon desktop account manager.", private=True),
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
@@ -108,6 +120,18 @@ def checked(name, args):
                 raise ToolError("Geçersiz zaman aralığı.")
         elif type(value) is not bool:
             raise ToolError("Gönderme tercihi açıkça belirtilmeli.")
+
+
+def project_dir(raw):
+    s = raw.strip()
+    if any(ord(c) < 32 for c in s) or not re.match(r"^[a-zA-Z]:[\\/]", s) or ":" in s[2:]:
+        raise ToolError("Geçerli bir yerel Git projesi klasörü girin.")
+    path = Path(s)
+    if ".." in path.parts or any(p.casefold() in {".gemini", ".claude", ".ssh", ".git", "neonagy"} for p in path.parts):
+        raise ToolError("Geçerli bir yerel Git projesi klasörü girin.")
+    if not path.is_dir() or path.resolve() != path:
+        raise ToolError("Proje klasörü bulunamadı veya başka konuma yönlendiriliyor.")
+    return str(path)
 
 
 def media_args(name, args):
@@ -152,7 +176,7 @@ def media_args(name, args):
     return cmd
 
 
-def status_data(raw, busy):
+def status_data(raw, busy, model=MODEL):
     accounts = []
     for acc in raw["accounts"]:
         def fmt(key):
@@ -161,8 +185,11 @@ def status_data(raw, busy):
             return m[1] + "%" if m and int(m[1]) <= 100 else "—"
         accounts.append(dict(slot=acc["Slot"], ready=acc["Ready"], empty=acc["Empty"],
                              short=fmt("Short"), weekly=fmt("Weekly")))
+    resolved = raw.get("resolved_model")
+    if not (isinstance(resolved, str) and MODEL_RE.fullmatch(resolved)):
+        resolved = model
     return dict(accounts=accounts, active=raw["active"], automatic=raw["automatic"],
-                ready=bool(raw["ready"]), busy=busy, model=MODEL)
+                ready=bool(raw["ready"]), busy=busy, model=resolved)
 
 
 def media_result(data, sent):
@@ -187,6 +214,12 @@ def media_result(data, sent):
 
 def failure(text):
     error = text.lower()
+    if "neon proje mcp ac" in error:
+        return "Bu klasörde önce 'neon proje mcp ac' çalıştırın veya Neon panelinden MCP erişimini açın."
+    if "git projesi" in error or "git kökü" in error or "proje kökü değişti" in error:
+        return "Geçerli bir yerel Git projesi seçin."
+    if "otomasyon kapalı" in error:
+        return "Bu projede otomasyon kapalı."
     if "oturumu açık" in error or "oturumu a" in error:
         return "Başka bir Neon oturumu açık. Bitmesini bekleyip tekrar deneyin."
     if "kota" in error:
@@ -212,6 +245,7 @@ class Neon:
         self.sessions = {}
         self.last_status = None
         self.status_lock = threading.Lock()
+        self.resolved_model = None
 
     def run(self, argv, cwd, timeout, payload=None):
         if not self.exe.is_absolute() or not self.exe.is_file() or self.exe.name.lower() != "neon.exe":
@@ -231,11 +265,96 @@ class Neon:
         with self.status_lock:
             if self.last_status and time.monotonic() - self.last_status[0] < 5:
                 return self.last_status[1]
-            text, _ = self.run(["_kg", "kontrol"], ROOT, 105, json.dumps({"model": MODEL}))
+            text, _ = self.run(["_kg", "kontrol"], ROOT, 105, json.dumps({"model": "auto"}))
+            raw = json.loads(text)
+            resolved = raw.get("resolved_model")
+            if isinstance(resolved, str) and MODEL_RE.fullmatch(resolved):
+                self.resolved_model = resolved
             indicator, _ = self.run(["simge", "durum"], ROOT, 10)
-            result = status_data(json.loads(text), "oturumu çalışıyor" in indicator or self.lock.locked())
+            result = status_data(raw, "oturumu çalışıyor" in indicator or self.lock.locked(), self.resolved_model or MODEL)
             self.last_status = time.monotonic(), result
             return result
+
+    def mcp_batch(self, calls):
+        msgs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+        for idx, (tool_name, tool_args) in enumerate(calls, start=2):
+            msgs.append({"jsonrpc": "2.0", "id": idx, "method": "tools/call",
+                         "params": {"name": tool_name, "arguments": tool_args}})
+        payload = "\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n"
+        out, _ = self.run(["mcp"], ROOT, 30, payload)
+        by_id = {}
+        for line in out.splitlines():
+            try:
+                pkt = json.loads(line)
+                if isinstance(pkt, dict) and pkt.get("id") is not None:
+                    by_id[pkt["id"]] = pkt
+            except ValueError:
+                continue
+        results = []
+        for idx in range(2, 2 + len(calls)):
+            pkt = by_id.get(idx)
+            if not pkt or "error" in pkt:
+                raise ToolError("Neon MCP yanıt vermedi.")
+            res = pkt.get("result") or {}
+            text = "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+            if res.get("isError"):
+                raise ToolError(failure(text))
+            results.append(text)
+        return results
+
+    def queue(self, args):
+        project = project_dir(args["project"])
+        action = args["action"]
+        if action == "add":
+            task = args.get("task", "").strip()
+            if not task:
+                raise ToolError("Görev metni gerekli.")
+            payload = {"project": project, "task": task, "agents": args.get("agents", 0)}
+            if args.get("branch"):
+                payload["branch"] = True
+            [text] = self.mcp_batch([("neon_queue", payload)])
+            task_id = text.split("•")[-1].strip() if "•" in text else ""
+            return {"project": project, "id": task_id, "message": text}
+        if action == "move":
+            tid = args.get("id", "")
+            direction = args.get("direction", "")
+            if not tid or not direction:
+                raise ToolError("Görev kimliği ve taşıma yönü gerekli.")
+            [text] = self.mcp_batch([("neon_queue_move", {"project": project, "id": tid, "direction": direction})])
+            return {"project": project, "id": tid, "message": text}
+        if action == "edit":
+            tid = args.get("id", "")
+            task = args.get("task", "").strip()
+            if not tid or not task:
+                raise ToolError("Görev kimliği ve yeni görev metni gerekli.")
+            payload = {"project": project, "id": tid, "task": task}
+            if "agents" in args:
+                payload["agents"] = args["agents"]
+            [text] = self.mcp_batch([("neon_queue_edit", payload)])
+            return {"project": project, "id": tid, "message": text}
+        [listing] = self.mcp_batch([("neon_status", {"project": project})])
+        if listing.strip() == "Görev yok":
+            return {"project": project, "tasks": []}
+        ids = []
+        for line in listing.splitlines():
+            head = line.split("•", 1)[0].strip()
+            if TASK_ID_RE.fullmatch(head):
+                ids.append(head)
+        ids = ids[-8:]
+        if not ids:
+            return {"project": project, "tasks": []}
+        raw_details = self.mcp_batch([("neon_task_detail", {"project": project, "id": tid}) for tid in ids])
+        details = []
+        for raw in raw_details:
+            try:
+                details.append(json.loads(raw))
+            except ValueError:
+                continue
+        details.reverse()
+        return {"project": project, "tasks": details}
 
     def release(self, key):
         tmp = self.sessions.pop(key)
@@ -261,7 +380,7 @@ class Neon:
                       "Do not call tools, browse, access files, run commands, or delegate. "
                       "If project context is missing, ask for it.\n\n" + args["message"].strip())
             argv = ([] if new else ["devam"]) + ["--mode", "plan", "--sandbox", "--disable-slash-commands",
-                                                 "--model", MODEL, "-p", prompt]
+                                                 "--model", self.resolved_model or "auto", "-p", prompt]
             answer, log = self.run(argv, self.sessions[key].name, 1200)
             matches = re.findall(r"Neon\s*•\s*Hesap ([123])/3", log)
             if not answer or not matches or "↳" in log:
@@ -278,6 +397,8 @@ class Neon:
             return {"refresh": True}
         if name == "neon_durum":
             return self.status()
+        if name == "neon_kuyruk":
+            return self.queue(args)
         if name == "neon_panel":
             self.run(["panel"], ROOT, 20)
             return {"message": "Neon Hesap Merkezi açıldı."}
@@ -318,7 +439,7 @@ class Server:
             self.initialized = True
             requested = params.get("protocolVersion")
             version = requested if requested in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-11-25"
-            return dict(protocolVersion=version, serverInfo=dict(name="neon", version="1.0.0"),
+            return dict(protocolVersion=version, serverInfo=dict(name="neon", version=VERSION),
                         capabilities={"tools": {}, "resources": {}} if self.enabled else {})
         if method == "ping":
             return {}

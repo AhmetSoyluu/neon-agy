@@ -123,6 +123,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("neon_sohbet", tools)
         self.assertIn("neon_youtube", tools)
         self.assertEqual(tools["neon_medya"]["_meta"]["ui"]["visibility"], ["app"])
+        self.assertEqual(tools["neon_kuyruk"]["_meta"]["ui"]["visibility"], ["app"])
         meta = tools["neon_merkez"]["_meta"]
         self.assertEqual({e["type"] for e in meta["com.google.antigravity/ui"]["entrypoints"]}, {"global","aux_pane"})
         self.assertTrue(meta["ui"]["resourceUri"].startswith("ui://"))
@@ -144,6 +145,104 @@ class ProtocolTests(unittest.TestCase):
         result = stdio({}, request("initialize", {"capabilities":APP}, 2), request("tools/list",number=3))
         self.assertIn("error", result[1])
         self.assertEqual(result[2]["result"]["tools"], [])
+
+
+class Neon42Tests(unittest.TestCase):
+    def test_dynamic_model_resolution_from_status(self):
+        app = server.Neon()
+        def fake_run(argv, cwd, timeout, payload=None):
+            if argv == ["_kg", "kontrol"]:
+                self.assertEqual(json.loads(payload), {"model": "auto"})
+                raw = {"accounts": [{"Slot": 1, "Ready": True, "Empty": False, "Short": "90%", "Weekly": "80%"}],
+                       "active": 1, "automatic": True, "ready": True, "resolved_model": "gemini-4.5-pro-high"}
+                return json.dumps(raw), ""
+            if argv == ["simge", "durum"]:
+                return "hazır", ""
+            return "yanıt", "Neon • Hesap 1/3"
+        with patch.object(app, "run", side_effect=fake_run) as run:
+            status = app.status()
+            self.assertEqual(status["model"], "gemini-4.5-pro-high")
+            app.call("neon_sohbet", {"message": "merhaba"})
+        chat_argv = run.call_args_list[2].args[0]
+        self.assertIn("gemini-4.5-pro-high", chat_argv)
+        app.close()
+
+    def test_project_dir_rejections(self):
+        for bad in [r"\\server\share\repo", r"C:\repo\..\other", r"C:\Users\x\.ssh", r"C:\a:b", "relative/path", "C:\\bad\npath"]:
+            with self.assertRaises(server.ToolError):
+                server.project_dir(bad)
+
+    def test_queue_status_and_add_via_mcp_batch(self):
+        app = server.Neon()
+        tid = "20261227-140000-0123456789"
+        calls = []
+        def fake_run(argv, cwd, timeout, payload=None):
+            self.assertEqual(argv, ["mcp"])
+            reqs = [json.loads(line) for line in payload.splitlines() if line.strip()]
+            out = []
+            for req in reqs:
+                if req.get("method") != "tools/call":
+                    continue
+                name = req["params"]["name"]
+                calls.append((name, req["params"]["arguments"]))
+                if name == "neon_queue":
+                    text = "Sıraya eklendi • " + tid
+                elif name == "neon_status":
+                    text = tid + " • sırada"
+                else:
+                    text = json.dumps({"id": tid, "phase": "sırada", "agents": 2})
+                out.append(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": text}]}}))
+            return "\n".join(out), ""
+        with patch.object(server, "project_dir", return_value=r"C:\Projects\demo"), patch.object(app, "run", side_effect=fake_run):
+            added = app.call("neon_kuyruk", {"project": r"C:\Projects\demo", "action": "add", "task": "test ekle", "agents": 2})
+            self.assertEqual(added["id"], tid)
+            status = app.call("neon_kuyruk", {"project": r"C:\Projects\demo", "action": "status"})
+            self.assertEqual(status["tasks"][0]["id"], tid)
+            self.assertEqual(status["tasks"][0]["agents"], 2)
+        self.assertEqual([c[0] for c in calls], ["neon_queue", "neon_status", "neon_task_detail"])
+
+    def test_queue_move_and_edit_via_mcp_batch(self):
+        app = server.Neon()
+        tid = "20261227-140000-0123456789"
+        calls = []
+        def fake_run(argv, cwd, timeout, payload=None):
+            self.assertEqual(argv, ["mcp"])
+            reqs = [json.loads(line) for line in payload.splitlines() if line.strip()]
+            out = []
+            for req in reqs:
+                if req.get("method") != "tools/call":
+                    continue
+                calls.append((req["params"]["name"], req["params"]["arguments"]))
+                out.append(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": "Tamam"}]}}))
+            return "\n".join(out), ""
+        with patch.object(server, "project_dir", return_value=r"C:\Projects\demo"), patch.object(app, "run", side_effect=fake_run):
+            moved = app.call("neon_kuyruk", {"project": r"C:\Projects\demo", "action": "move", "id": tid, "direction": "one"})
+            self.assertEqual(moved["id"], tid)
+            edited = app.call("neon_kuyruk", {"project": r"C:\Projects\demo", "action": "edit", "id": tid, "task": "yeni", "agents": 3})
+            self.assertEqual(edited["id"], tid)
+        self.assertEqual([c[0] for c in calls], ["neon_queue_move", "neon_queue_edit"])
+        self.assertEqual(calls[0][1]["direction"], "one")
+        self.assertEqual(calls[1][1]["agents"], 3)
+
+    def test_queue_add_with_branch_and_version(self):
+        self.assertEqual(server.VERSION, "4.4.0")
+        app = server.Neon()
+        calls = []
+        def fake_run(argv, cwd, timeout, payload=None):
+            reqs = [json.loads(line) for line in payload.splitlines() if line.strip()]
+            out = []
+            for req in reqs:
+                if req.get("method") != "tools/call":
+                    continue
+                calls.append((req["params"]["name"], req["params"]["arguments"]))
+                out.append(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": "Sıraya eklendi • 20260417-120000-abcdef1234"}]}}))
+            return "\n".join(out), ""
+        with patch.object(server, "project_dir", return_value=r"C:\Projects\demo"), patch.object(app, "run", side_effect=fake_run):
+            added = app.call("neon_kuyruk", {"project": r"C:\Projects\demo", "action": "add", "task": "izole dal işi", "agents": 2, "branch": True})
+            self.assertEqual(added["id"], "20260417-120000-abcdef1234")
+        self.assertEqual(calls[0][0], "neon_queue")
+        self.assertTrue(calls[0][1]["branch"])
+        self.assertEqual(calls[0][1]["agents"], 2)
 
 
 if __name__ == "__main__":

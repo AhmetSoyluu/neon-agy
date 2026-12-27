@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "neon",
   "displayName": "Neon",
-  "version": "1.0.0",
-  "description": "Antigravity App içinde Neon ile sohbet edin, üç hesabın kotasını izleyin, YouTube bağlantılarını ve yerel medya dosyalarını inceleyin.",
+  "version": "4.4.0",
+  "description": "Antigravity App içinde Neon ile sohbet edin, üç hesabın kotasını izleyin, görev kuyruğuna iş ekleyin, YouTube bağlantılarını ve yerel medya dosyalarını inceleyin.",
   "logo": "logo.png",
   "suggestedPrompts": [
     "Neon panelini aç.",
