@@ -44,6 +44,11 @@ func (a *App) reserveCall(role string) error {
 		if e := budgetError(t, b); e != nil {
 			return e
 		}
+		if a.nightReserve != nil {
+			if err := a.nightReserve(); err != nil {
+				return err
+			}
+		}
 		if t.CallsByRole == nil {
 			t.CallsByRole = make(map[string]int)
 		}

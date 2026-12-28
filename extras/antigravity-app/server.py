@@ -21,7 +21,7 @@ MIME = "text/html;profile=mcp-app"
 AG_UI = "com.google.antigravity/ui"
 MCP_UI = "io.modelcontextprotocol/ui"
 MODEL = "gemini-4-neon-high"
-VERSION = "5.0.0"
+VERSION = "6.0.0"
 MODEL_RE = re.compile(r"^gemini-[a-z0-9.-]{1,80}$")
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$")
 MAX_BYTES = 1024 * 1024

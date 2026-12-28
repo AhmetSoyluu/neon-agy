@@ -64,11 +64,32 @@ function runLocalChecks(steps, resultPath) {
       return ['', ' '].some((gap) => pieces.join(gap).replace(/\s+/g, ' ').includes(expected)) ? '' : 'wrong_text';
     }
     if (step.action === 'value') return el.value === step.value ? '' : 'wrong_value';
-    if (el.closest(':disabled, [aria-disabled="true" i], [inert]')) return 'readonly';
+    if (step.action === 'focused') return doc.activeElement === el ? '' : 'wrong_focus';
+    const disabled = !!el.closest(':disabled, [aria-disabled="true" i], [inert]');
+    if (step.action === 'enabled' || step.action === 'disabled') {
+      if (!el.matches('button, input, textarea, select, [role], [aria-disabled]')) return 'protected';
+      return disabled === (step.action === 'disabled') ? '' : 'wrong_state';
+    }
+    const toggle = ['check', 'uncheck'].includes(step.action);
+    const checked = ['check', 'checked'].includes(step.action);
+    if (toggle || ['checked', 'unchecked'].includes(step.action)) {
+      if (!el.matches('input[type=checkbox i]')) return 'protected';
+      if (!el.indeterminate && el.checked === checked) return '';
+      if (!toggle) return 'wrong_check';
+    }
+    if (disabled) return 'readonly';
     el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     const rect = el.getBoundingClientRect();
     const hit = doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     if (!hit || !el.contains(hit)) return 'blocked';
+    if (step.action === 'focus') {
+      el.focus();
+      return doc.activeElement === el ? '' : 'wrong_focus';
+    }
+    if (toggle) {
+      el.click();
+      return !el.indeterminate && el.checked === checked ? '' : 'wrong_check';
+    }
     if (step.action === 'click') {
       if (el.closest('a[href]:not([href^="#"]), [download], [formaction]') ||
           (el.closest('label')?.control && protectedInput(el.closest('label').control))) return 'protected';
@@ -100,6 +121,8 @@ function runLocalChecks(steps, resultPath) {
           if (!error || ['protected', 'selector', 'many'].includes(error)) break;
           // Never replay a click or write after it changed the page.
           if (error === 'wrong_value' && step.action !== 'value') break;
+          if (error === 'wrong_check' && ['check', 'uncheck'].includes(step.action)) break;
+          if (error === 'wrong_focus' && step.action === 'focus') break;
           await pause(40);
         }
         if (error) return report(error);

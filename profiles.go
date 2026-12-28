@@ -23,6 +23,9 @@ import (
 const slots = 3
 
 type App struct {
+	nightMatch   func(taskItem) bool
+	nightGate    func() error
+	nightReserve func() error
 	// Only the terminal's own instance uses this extra cancellation
 	// source while no agy process has the keyboard.
 	probeCtx                   context.Context

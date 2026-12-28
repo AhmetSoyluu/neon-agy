@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_call:
   push:
     tags:
       - 'v*.*.*'
@@ -22,7 +23,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: '1.26.12'
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -48,6 +49,9 @@ jobs:
           .\tests\release_files.ps1
           .\tests\distribution.ps1
           .\tests\installation.ps1
+          $env:NEON_TEST_RELEASE = 'package'
+          go test -count=1 -run '^TestLocalReleaseRoundtrip$' .
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged updater test failed.' }
 
       - name: Create GitHub Release for the verified tag and archive
         shell: pwsh
@@ -55,6 +59,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $tagOptions = @('--verify-tag')
+          if ($env:GITHUB_REF_TYPE -eq 'branch') {
+            if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Expected main push.' }
+            $tag = 'v6.0.0'
+            $existing = git ls-remote --refs origin "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0 -or $existing) { throw 'Tag already exists or could not be checked.' }
+            $tagOptions = @('--target', $env:GITHUB_SHA)
+          }
           if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a version tag.' }
           $version = $tag.Substring(1)
           $info = (Get-Item -LiteralPath 'dist\neon.exe').VersionInfo
@@ -63,4 +75,7 @@ jobs:
           $sha = "$zip.sha256"
           .\dist\neon.exe guncelle dogrula $zip $sha
           if ($LASTEXITCODE -ne 0) { throw 'Checksum verification failed.' }
-          gh release create $tag $zip $sha --verify-tag --title "Neon $tag" --generate-notes
+          $notes = @('--generate-notes')
+          if ($tag -ceq 'v6.0.0') { $notes = @('--notes-file', 'docs/6.0.0.md') }
+          gh release create $tag $zip $sha @tagOptions --title "Neon $tag" @notes
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create release.' }

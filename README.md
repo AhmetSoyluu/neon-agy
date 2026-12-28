@@ -1,6 +1,6 @@
 <p align="center"><img src="panel/mark.png" width="90" alt="Neon"></p>
 
-# Neon Hesap Merkezi 5.0
+# Neon Hesap Merkezi 6.0
 
 Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI kullanın. Panelde her hesabın kalan kotasını ve yenilenme zamanını izleyin. Otomatik geçiş açıkken Neon, kota sınırına ulaşan hesabın yerine sıradaki uygun hesapla kayıtlı konuşmayı sürdürmeyi dener. İki hesapla kullanım için üçüncü yuvayı boş bırakabilirsiniz.
 
@@ -25,6 +25,63 @@ Kurulumdan sonra herhangi bir proje klasöründe `neon` yazın. Başka bir proje
 **Kota dolunca ne olur?** Her terminal kendi kota uyarısını bekler. Neon uygun hesabı seçer ve aynı klasörde kayıtlı konuşma kimliğini kullanarak devam etmeyi dener. Çalışan araçları yarıda kesmez. Henüz diske yazılmamış adımların aktarımı garanti edilemez. Hesapların hakları ayrı kalır. Ek AI kredileri Neon tarafından başlatılan oturumlarda kapalıdır.
 
 [Kurulum](#kurulum) · [Görev merkezi](#görev-merkezi) · [Proje haritası ve tarayıcı testi](#proje-haritası-ve-tarayıcı-testi) · [Günlük kullanım](#günlük-kullanım) · [Kaynaktan derleme](#kaynaktan-derleme)
+
+## Neon 6.0 ile gelen 20 özellik
+
+| No | Özellik | İlk adım |
+|---:|---|---|
+| 1 | Hesap ve model bazında kota bitiş tahmini | [Ölçüm koşulları](docs/quota.md) |
+| 2 | Etkileşimli oturumlara ayrılan kota | `neon kota rezerv 1 20` |
+| 3 | Yenilenme sonrası bekleyen terminale öncelik | `neon kota oncelik ac` |
+| 4 | Göreve göre model seçimi ve gerekçesi | `neon model --neden "sıralama hatası"` |
+| 5 | Saat ve çağrı sınırı olan gece modu | `neon gece --bitis 09:00 --butce 24 --kuru` |
+| 6 | Hata nedenine göre sınırlı düzeltme | `neon proje duzeltme 3` |
+| 7 | Ayrı dizinde bağımsız kod incelemesi | [Auto görevleri](docs/auto.md) |
+| 8 | Yeniden başlatma sonrası toplu kurtarma | `neon don` |
+| 9 | Proje değiştiğinde uyumlu uzman sonuçlarını yeniden kullanma | `neon kuyruk uyarla ID` |
+| 10 | Canlı terminal merkezi | [Panel](docs/panel.md) |
+| 11 | Açık projede değişiklikleri görme | [Git farkı](docs/panel.md) |
+| 12 | Günlük kota kullanım grafikleri | [Ölçülen düşüşler](docs/quota.md) |
+| 13 | Sürükle bırak ile kalıcı görev sırası ve taslaklar | [Görev panosu](docs/panel.md) |
+| 14 | İsimli terminal grupları | `neon grup liste` |
+| 15 | GitHub issue kaydını taslak olarak alma ve sonucu inceleme | `neon github al 42` |
+| 16 | Proje notları ve uygun geçmiş çözümlerle çalışma | `neon ozet --ara "ödeme"` |
+| 17 | Tarayıcıda adım denetimi ve hata sonrası yeniden sınama | `neon akis --json` |
+| 18 | Windows sesle yazma ile görev metni hazırlama | [Dikte ve onay](docs/panel.md) |
+| 19 | Kayıtlı geçici dosyalar için süreli temizlik | `neon disk` |
+| 20 | İstek üzerine doğrulanmış Windows güncellemesi | `neon guncelle kur` |
+
+### Gece çalışması ve kurtarma
+
+```powershell
+neon gece --bitis 09:00 --butce 24 --kuru
+neon gece --bitis 09:00 --butce 24
+neon gece rapor
+neon don
+```
+
+`--kuru` iş başlatmadan kapsamı gösterir. Komut başladığında kuyrukta olan işleri alır. Sonradan eklenenler bekler. Bir görev metni verirseniz yalnızca o görevi ayrı dalda çalıştırır. `--surdur` uygun yarım işleri seçer. Taslaklar çalışmaz. Saat yereldir. Geçmiş bir saat ertesi güne karşılık gelir. Terminali açık bırakın. Yeni çalışmanın varsayılan bütçesi 24 deneme, aralık 1–200'dür. Görev başına ayarlanan bütçe de geçerlidir. Süre dolunca Neon iptal sinyali gönderir. Yerel işlemlerin durması ve kaydın tamamlanması zaman alabilir. İlk hatada durur. Son rapor Windows kullanıcısına bağlı olarak şifrelenir.
+
+`neon don --ac` geçerli klasörde kota bekleyen ve açık olmayan konuşmalar için terminal açar. Belirsiz kayıtları denetlemeniz için listeler. `neon don --gorevler` otomasyonda devam edilebilen işleri sırayla sürdürür ve ilk hatada durur. Bunlar model kullanabilir. Windows açılışında otomatik görev gönderilmez.
+
+### GitHub taslağından ayrı dala
+
+```powershell
+neon github al 42
+neon github goster ID
+neon kuyruk duzenle ID "İncelenmiş görev metni"
+neon github onayla ID
+neon kuyruk baslat
+neon github incele ID
+```
+
+ID yerine ilk komutun verdiği kimliği yazın. Neon yalnızca Git projesinin `origin` adresindeki herkese açık GitHub issue kaydını okur. Görev metni dışarıdan gelir. Çalıştırmadan önce talimatları inceleyin. Onaylama taslağı sıraya alır. Kuyruk başlatıldığında diğer bekleyen işler de çalışabilir. Son komut yerel görev dalındaki değişiklikleri gösterir. Bu komutlar GitHub'a yorum, PR veya commit göndermez.
+
+### Disk ve sürüm yönetimi
+
+`neon disk --json` dosya silmeden sonucu gösterir. `neon disk temizle` varsayılan olarak 14 günü geçmiş ve tamamlanırken kaydı tutulmuş Neon önizlemelerini ve geçici dosyalarını temizler. `neon disk sure 30` süreyi tüm projeler için 30 güne ayarlar ve panel veya etkileşimli terminal açılışında günde en fazla bir kontrol yapar. `neon disk sure 0` otomatik temizliği kapatır. Başlangıçta kapalıdır. Kaydı olmayan, değiştirilmiş veya yeni içerik eklenmiş klasörler korunur. Bu komut proje dosyalarını, Git geçmişini, sohbetleri ve hesapları temizlemez.
+
+`neon guncelle kur` tam kurulumda son kararlı GitHub sürümünün ZIP paketini ve SHA-256 dosyasını indirir. Uygulama adlarını, Windows mimarisini, arşiv özetini ve CLI sürümünü denetler. SHA-256 paket bütünlüğünü denetler. Yayın kaynağına güvenmeniz gerekir. İndirilen PowerShell betiği çalıştırılmaz. Açık işler varsa kurulum başlamaz. Değiştirme veya son kontrol başarısız olursa önceki dosyaları geri yüklemeyi dener. Açık panel, simge ve MCP bağlantılarını yeni sürümü kullanmak için yeniden başlatın. Eski bir sürümden ilk geçişte aşağıdaki kurucuyu kullanın.
 
 ## Görev merkezi
 
@@ -71,7 +128,7 @@ Neon başlangıçtaki proje, Git sürümü, çalışma durumu ve görev kapsamı
 
 `--dal` doğrulanan görev yamasını yerelde `neon/ID` dalına kaydeder. Geçici bir Git indeksi kullanarak ilgisiz, commit edilmemiş dosyaların bu dala karışmasını önler. Dalı `neon dal liste` ile görün. `neon dal uygula ID` için temiz çalışma ağacı gerekir. `neon dal sil ID` etkin olmayan bir Neon dalını siler. `neon denetle` izlenen yerel değişiklikleri inceletir. Model incelemeleri kota kullanır.
 
-Neon proje köküyle desteklenen alt klasörlerde Go, Cargo, pytest, unittest, .NET ve paket yöneticisi testlerini arar. `neon proje kontrol siki` ek olarak uygun projede `go vet`, `cargo clippy --offline --all-targets`, `typecheck` ve `lint` kontrollerini çalıştırır. Test bulunamazsa bunu bildirir. Yama, test, görünüm ve inceleme sonuçları uygunsa uygulanır. Düzeltme sayısı en fazla ikidir. Aynı sonucu yeniden veren düzeltme döngüsü erken durur. **Projenin testleri Windows hesabınızla çalışır. Yalnız güvendiğiniz projeleri çalıştırın.**
+Neon proje köküyle desteklenen alt klasörlerde Go, Cargo, pytest, unittest, .NET ve paket yöneticisi testlerini arar. `neon proje kontrol siki` ek olarak uygun projede `go vet`, `cargo clippy --offline --all-targets`, `typecheck` ve `lint` kontrollerini çalıştırır. Test bulunamazsa bunu bildirir. Yama, test, görünüm ve inceleme sonuçları uygunsa uygulanır. Varsayılan iki düzeltme turunu `neon proje duzeltme 0` ile kapatabilir veya 1–5 tur seçebilirsiniz. Aynı sonucu yeniden veren düzeltme döngüsü erken durur. **Projenin testleri Windows hesabınızla çalışır. Yalnız güvendiğiniz projeleri çalıştırın.**
 
 ### Kuyruk ve şablonlar
 
@@ -110,7 +167,7 @@ Auto için testi Git proje kökünde izlenen bir dosya olarak tutun. Neon görev
 - **Otomatik hafıza.** Uygun Stop olaylarında son kullanıcı metninden `Karar:`, `Tercih:`, `Çözüm:` ve `Bundan sonra` ile başlayan kısa satırlar alınır. Tamamlanan otomasyonların inceleme özetleri yeni proje bağlamına eklenir. Bu içerik modele gidebilir. Hassas bilgileri girmeyin. `neon proje hafiza kapat` otomatik kaydı ve aktarımını durdurur, elle girilen notlar korunur. `neon ozet` kısa bağlamı gösterir. `neon sikistir` CLI'ın yedekli sıkıştırmasını son boşta olan konuşmaya uygular, `neon sikistir geri` yedeği geri açar.
 - **Model ve kota.** `neon model "Görev"` yerel CLI kataloğundan görev uzunluğu, anahtar kelimeler ve proje model seviyesi (`neon proje model auto|low|medium|high`) ile Gemini seviyesi önerir. Auto bu seçimi kullanır. Normal CLI için `neon --model auto -i "Görev"` yazın. `neon tahmin` ve panel, aynı kota döneminde en az beş dakika ve üç ölçümden sonra doğrusal tüketim tahmini sunar. Sıfırlanma daha yakınsa veya tüketim ölçülemiyorsa tahmin verilmez.
 - **Proje izinleri ve otomasyon profili.** `neon proje izin normal|atla|genel`, `neon proje ajan 1|2|3|otomatik`, `neon proje model auto|low|medium|high`, `neon proje butce 0–200`, `neon proje kontrol test|siki`, `neon proje gorsel ac|kapat`, `neon proje devam ac|kapat`, `neon proje hafiza ac|kapat`, `neon proje otomasyon ac|kapat` ve `neon proje mcp ac|kapat` proje dosyalarının dışında şifreli saklanır. `neon --onayli` önceliklidir.
-- **Güncelleme.** `neon guncelle` güncel sürümü denetler. `neon guncelle dogrula DOSYA.zip [HASH|DOSYA.sha256]` ZIP dosyasını yerel olarak doğrular. Özet belirtilmemişse ZIP’in yanındaki `.sha256` dosyasını kullanır. Neon güncellemeyi kendiliğinden indirip başlatmaz.
+- **Güncelleme.** `neon guncelle` güncel sürümü denetler. `neon guncelle dogrula DOSYA.zip [HASH|DOSYA.sha256]` ZIP dosyasını yerel olarak doğrular. Özet belirtilmemişse ZIP’in yanındaki `.sha256` dosyasını kullanır. `neon guncelle kur` komutu veya panelde onay vermeniz indirme ve kurulumu başlatır.
 
 ### Claude Code, Codex ve telefon
 
@@ -144,7 +201,7 @@ Erişimi `neon proje mcp kapat` ile kapatın.
 
 Windows 11 x64, NTFS, [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) ve [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) gerekir. Antigravity CLI 1.6.2 ile denendi. Neon bağımsız bir yardımcı uygulamadır. Google tarafından yayımlanmamıştır.
 
-1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) sayfasından istediğiniz sürümün Windows x64 ZIP paketini ve yanındaki `.sha256` dosyasını indirin veya kaynak koddan derleyin. Mevcut Neon 5 kurulumuyla örneğin `neon guncelle dogrula .\neon-5.0.0-windows-x64.zip` komutunu kullanabilirsiniz. İlk kurulumda `Get-FileHash` sonucunu güvendiğiniz paketin özetiyle karşılaştırın.
+1. [Sürümler](https://github.com/AhmetSoyluu/neon-agy/releases) sayfasından istediğiniz sürümün Windows x64 ZIP paketini ve yanındaki `.sha256` dosyasını indirin veya kaynak koddan derleyin. Mevcut Neon 5 kurulumuyla örneğin `neon guncelle dogrula .\neon-6.0.0-windows-x64.zip` komutunu kullanabilirsiniz. İlk kurulumda `Get-FileHash` sonucunu güvendiğiniz paketin özetiyle karşılaştırın.
 2. Arşivi yerel bir klasöre çıkarın. Taşınabilir kullanım için iki EXE dosyasını aynı klasörde tutun ve **Neon Panel.exe** dosyasını açın.
 3. Komutu her proje klasöründen kullanmak için çıkarılan klasörde PowerShell açın ve `.\install.ps1` çalıştırın. Bu betik yalnızca geçerli kullanıcı için `%USERPROFILE%\.local\bin` dizinine kurar, gerekirse kullanıcı PATH’ine bu dizini ekler ve masaüstüne kısayol koyar. `-NoPath` ve `-NoShortcut` seçenekleri ilgili adımı atlar. Güncelleme için Neon’u ve paneli kapatın. İzleyici çalışıyorsa `neon simge kapat` yazın. Yeni sürüm klasöründe `.\install.ps1 -Update` çalıştırın.
 4. Yeni bir terminalde `neon panel` yazın. **Hesap ekle** ile ilk profili bağlayın. Mevcut Antigravity girişi varsa onu kullanabilirsiniz. Diğer hesapları ayrı yuvalara ekleyin. Google girişlerini sadece Google’ın kendi ekranında tamamlayın.

@@ -40,6 +40,7 @@ type notice struct {
 	When           int64
 }
 type hubState struct {
+	Renewal   map[string]renewalGate `json:",omitempty"`
 	Claims    map[string]string
 	Sessions  map[string]LiveSession
 	Empty     map[string]int64
@@ -128,6 +129,13 @@ func (a *App) hub(fn func(*hubState) bool) error {
 		}
 	}
 	changed := fn(&s)
+	for model, gate := range s.Renewal {
+		_, alive := s.Sessions[gate.Owner]
+		if gate.Until+renewalSpacing.Milliseconds() < now || gate.Owner != "" && !alive {
+			delete(s.Renewal, model)
+			dirty = true
+		}
+	}
 	for k, owner := range s.Claims {
 		if _, ok := s.Sessions[owner]; !ok {
 			delete(s.Claims, k)
@@ -354,7 +362,33 @@ func (a *App) reserve(p *Pool, model string) (int, error) {
 }
 
 func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account) (int, error) {
+	return a.chooseQuotaSlot(p, model, inspect, nil)
+}
+
+func (a *App) chooseQuotaSlot(p *Pool, model string, inspect func(int, string) Account, interrupt <-chan struct{}) (int, error) {
+	policy, err := a.readQuotaPolicy()
+	if err != nil && a.job.Kind != "terminal" {
+		return 0, err
+	}
+	if policy.Priority {
+		release, e := a.awaitQuotaTurn(model, interrupt)
+		if e != nil {
+			return 0, e
+		}
+		defer release()
+	}
 	p.earliest = time.Time{}
+	background := a.job.Key != "" && a.job.Kind != "terminal"
+	if background {
+		for i, pct := range policy.Reserves {
+			if pct == 100 && (p.only == 0 || p.only == i+1) {
+				// Always interactive-only, even if this account also has an
+				// active shared cooldown. No reason to probe or wait for it.
+				p.reserved[i], p.reserveUntil[i] = pct, time.Time{}
+				p.remember(i+1, time.Time{})
+			}
+		}
+	}
 	for range slots {
 		n, err := a.reserve(p, model)
 		if err != nil {
@@ -364,6 +398,7 @@ func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account)
 			break
 		}
 		p.remember(n, time.Time{})
+		p.reserved[n-1], p.reserveUntil[n-1] = 0, time.Time{}
 		info := inspect(n, model)
 		if errors.Is(info.err, context.Canceled) || errors.Is(info.usageErr, context.Canceled) {
 			return 0, context.Canceled
@@ -373,6 +408,7 @@ func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account)
 			continue
 		}
 		if info.usageErr == nil {
+			a.observeQuota(n, model, info.q)
 			a.recordQuota(n, model, info.q)
 		}
 		if hit, t := info.q.exhausted(); hit {
@@ -399,6 +435,21 @@ func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account)
 		if blocked {
 			p.sharedEmpty = true
 			continue
+		}
+		// Never mark a reserved account empty in the shared hub. Another
+		// interactive terminal can make immediate use of that same account.
+		if background {
+			current, e := a.readQuotaPolicy()
+			if e != nil {
+				return 0, e
+			}
+			if protected, until := blockedByReserve(current.Reserves[n-1], info); protected {
+				p.reserved[n-1] = current.Reserves[n-1]
+				p.reserveUntil[n-1] = until
+				p.remember(n, until)
+				p.note(until)
+				continue
+			}
 		}
 		if info.usageErr != nil {
 			fmt.Fprintf(os.Stderr, "  Hesap %d kota bilgisi alınamadı. CLI yanıtı kontrol edilecek.\n", n)

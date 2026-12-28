@@ -247,7 +247,7 @@ func TestStudioForecastAndModel(t *testing.T) {
 	if len(tr.Points) != 3 || tr.Points[0] != 90 || tr.Points[2] != 70 || tr.Rate <= 0 {
 		t.Fatalf("unexpected buildTrend result: %+v", tr)
 	}
-	if !newer("5.0.1") || newer(currentVersion) || newer("4.4.0") {
+	if !newer(nextTestVersion(t)) || newer(currentVersion) || newer("4.4.0") {
 		t.Fatal("version error")
 	}
 }
@@ -1363,9 +1363,15 @@ func TestStrictCheckProfileAndSHA256(t *testing.T) {
 	}
 
 	// Release JSON & SHA-256 verification.
-	relJSON := `{"tag_name":"v5.1.0","html_url":"https://github.com/AhmetSoyluu/neon-agy/releases/tag/v5.1.0","assets":[{"name":"neon-5.1.0-windows-x64.zip","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v5.1.0/neon-5.1.0-windows-x64.zip"},{"name":"neon-5.1.0-windows-x64.zip.sha256","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v5.1.0/neon-5.1.0-windows-x64.zip.sha256"}]}`
-	info, ok := parseReleaseJSON([]byte(relJSON), 12345)
-	if !ok || info.Version != "5.1.0" || !info.Newer || info.Asset == "" || info.SHA256URL == "" {
+	next := nextTestVersion(t)
+	tag := "v" + next
+	name := "neon-" + next + "-windows-x64.zip"
+	base := releasePage + "/download/" + tag + "/"
+	asset := func(path string) object { return object{"name": path, "browser_download_url": base + path} }
+	relJSON, err := json.Marshal(object{"tag_name": tag, "html_url": releasePage + "/tag/" + tag, "assets": []object{asset(name), asset(name + ".sha256")}})
+	mustApply(t, err)
+	info, ok := parseReleaseJSON(relJSON, 12345)
+	if !ok || info.Version != next || !info.Newer || info.Asset == "" || info.SHA256URL == "" {
 		t.Fatalf("parseReleaseJSON failed: %+v %v", info, ok)
 	}
 	pkg := filepath.Join(root, "neon-4.4.0-windows-x64.zip")
@@ -1411,4 +1417,13 @@ func TestQueuedMCPDetailShowsIsolatedBranchIntent(t *testing.T) {
 			t.Fatal("missing branch selection or unexpected disclosure on an unstarted task")
 		}
 	}
+}
+
+func nextTestVersion(t *testing.T) string {
+	t.Helper()
+	var major, minor, patch int
+	if n, e := fmt.Sscanf(currentVersion, "%d.%d.%d", &major, &minor, &patch); e != nil || n != 3 {
+		t.Fatal(currentVersion)
+	}
+	return fmt.Sprintf("%d.%d.%d", major, minor, patch+1)
 }

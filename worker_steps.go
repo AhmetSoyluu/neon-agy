@@ -186,7 +186,7 @@ func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string,
 		if len(scopes) == count {
 			worker.allowedScope = scopes[i]
 		}
-		task := plan.Tasks[i]
+		task := plan.Tasks[i] + a.taskContext(plan.Tasks[i])
 		if a.flow != nil {
 			task = "Uzmanlık: " + roles[i] + ". " + task
 		}
@@ -278,6 +278,9 @@ func (p *workerPlan) matches(t *taskItem) bool {
 }
 
 func (a *App) loadSteps(id string) (*workerPlan, error) {
+	return a.readWorkerJournal(id, false)
+}
+func (a *App) readWorkerJournal(id string, adapt bool) (*workerPlan, error) {
 	if !checkpointID.MatchString(id) {
 		return nil, errors.New("geçersiz görev kimliği")
 	}
@@ -315,14 +318,14 @@ func (a *App) loadSteps(id string) (*workerPlan, error) {
 		}
 	}
 	head, err := gitText(a.project, "rev-parse", "--verify", "HEAD")
-	if err != nil || head != plan.Head {
-		return nil, errors.New("Git HEAD değişti, yeni bir görev başlatın")
+	if err != nil || (!adapt && head != plan.Head) {
+		return nil, fmt.Errorf("Git HEAD değişti. Yeni bir görev başlatın veya ayrı bir dal için neon kuyruk uyarla %s kullanın", id)
 	}
 	base, err := gitText(a.project, "rev-parse", "--verify", checkpointPrefix+plan.Checkpoint)
 	if err != nil || base != plan.Base {
 		return nil, errors.New("başlangıç kontrol noktası değişti")
 	}
-	if !plan.Branch && a.verifyBase(base) != nil {
+	if !adapt && !plan.Branch && a.verifyBase(base) != nil {
 		return nil, errors.New("ana proje değişti, tamamlanan uzmanlar korundu")
 	}
 	return &plan, nil

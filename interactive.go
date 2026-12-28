@@ -14,6 +14,7 @@ func (a *App) interactive(c *Console, n int, o Options) Outcome {
 	if err != nil {
 		return Outcome{Err: err}
 	}
+	defer a.trackPreviewOutput(dir)
 	defer func() {
 		for _, name := range []string{"_status.json", "_stop.json"} {
 			_ = os.Remove(filepath.Join(dir, name))

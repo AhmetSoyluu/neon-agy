@@ -205,7 +205,6 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 	var rep cleanupReport
 	now := time.Now()
 	cutoff := now.Add(-7 * 24 * time.Hour)
-	previewTempCutoff := now.Add(-1 * time.Hour)
 
 	sessions, _, hubErr := a.liveView()
 	var livePaths []string
@@ -471,48 +470,22 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 		}
 	}
 
-	// 5. Previews
-	previewsRoot := filepath.Join(a.root, "previews")
-	if entries, err := os.ReadDir(previewsRoot); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if !checkpointID.MatchString(name) {
-				continue
-			}
-			dir := filepath.Join(previewsRoot, name)
-			info, ok := isRegularDir(dir)
-			if !ok {
-				continue
-			}
-			if !all && info.ModTime().After(cutoff) {
-				continue
-			}
-			rep.Previews++
-			rep.Bytes += dirSize(dir)
-			if !dryRun {
-				_ = os.RemoveAll(dir)
-			}
-		}
+	// 5. Only unchanged owned previews or empty legacy directories.
+	days := 7
+	if all {
+		days = 0
 	}
-	if entries, err := os.ReadDir(a.root); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if !strings.HasPrefix(name, "preview-") {
-				continue
-			}
-			dir := filepath.Join(a.root, name)
-			info, ok := isRegularDir(dir)
-			if !ok || info.ModTime().After(previewTempCutoff) {
-				continue
-			}
-			rep.Previews++
-			rep.Bytes += dirSize(dir)
-			if !dryRun {
-				_ = os.RemoveAll(dir)
-			}
-		}
+	release, e := a.guard(diskGuard)
+	if e != nil {
+		return rep, e
 	}
-
+	outputs, e := a.scanOutputs(days, !dryRun, true)
+	release()
+	if e != nil {
+		return rep, e
+	}
+	rep.Previews += outputs.Count
+	rep.Bytes += outputs.Bytes
 	if !dryRun && rep.Total() > 0 && repo != "" {
 		p := *a
 		p.project = repo

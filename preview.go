@@ -53,6 +53,7 @@ func (a *App) preview(args []string) error {
 		return errors.New("statik index.html bulunamadı")
 	}
 	out := filepath.Join(a.root, "previews", runID())
+	defer a.trackPreviewOutput(out)
 	if e := capturePages(root, out); e != nil {
 		return e
 	}
@@ -68,6 +69,7 @@ func (a *App) visualCheck(dir string) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	defer a.trackPreviewOutput(out)
 	defer os.RemoveAll(out)
 	if e = capturePages(root, out); e != nil {
 		return "", e

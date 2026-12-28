@@ -21,6 +21,7 @@ func (a *App) routeReadings(model string, inspect func(int, string) Account) [sl
 		}
 	}
 	wg.Wait()
+	a.observeReadings(model, list)
 	return list
 }
 
@@ -113,7 +114,27 @@ func (r routePlan) printRoute(out io.Writer) error {
 		} else if r.Policy == "quota" && item.Weight > 0 && item.State != "auth" && item.State != "empty" {
 			fmt.Fprintf(&b, " · son seçim ağırlığı %d/100 (%s)", item.Weight, time.UnixMilli(item.MeasuredAt).Local().Format("15:04"))
 		}
+		if item.ReservePct > 0 {
+			fmt.Fprintf(&b, " · terminal rezervi %%%d", item.ReservePct)
+		}
+		if f := item.Forecast; f != nil {
+			window := "5 saatlik"
+			if f.Window == "weekly" {
+				window = "haftalık"
+			}
+			fmt.Fprintf(&b, " · %s limit bu hızla yaklaşık %d dk sonra dolar (%d ölçüm, %s)", window, f.Minutes, f.Samples, time.UnixMilli(f.MeasuredAt).Local().Format("15:04"))
+		}
 		b.WriteByte('\n')
+	}
+	if r.Priority {
+		fmt.Fprintln(&b, "  Yenilenmede terminal önceliği açık.")
+	}
+	for _, j := range r.Waiting {
+		label := "arka plan"
+		if j.Kind == "terminal" {
+			label = "terminal"
+		}
+		fmt.Fprintf(&b, "  Bekleyen %d · %s · kontrol %s\n", j.Position, label, time.UnixMilli(j.ReadyAt).Local().Format("02.01 15:04:05"))
 	}
 	fmt.Fprintln(&b, "  Önizleme hesap ayırmaz. Yük ve kota değişirse sıra yeniden hesaplanır.")
 	if !r.Live {

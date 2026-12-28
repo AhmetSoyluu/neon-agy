@@ -2612,3 +2612,354 @@ button.node {
     justify-content: flex-end;
   }
 }
+
+/* Local projects and running sessions */
+#workbench {
+  margin-top: 14px;
+  padding: 10px 14px;
+}
+.toolRack, .controlHeading, .savedGroup, .filePick, .taskActions, .usageKey, .usageKey > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toolRack, .savedGroup, .usageKey, .controlHeading, .taskActions {
+  flex-wrap: wrap;
+}
+#workbench > .toolRack {
+  gap: 4px;
+}
+#workbench .toolRack button {
+  padding-inline: 11px;
+}
+.toolRack .subtle[aria-expanded="true"], .toolRack .subtle[aria-expanded="true"] svg {
+  background: #1d3238;
+  color: var(--mint);
+}
+#workbench .toolRack button i {
+  display: inline-flex;
+}
+#workbench .toolRack svg, .taskActions svg, .filterChip svg {
+  width: 16px;
+  height: 16px;
+}
+#workbench .toolRack .outlined {
+  margin-left: auto;
+  color: var(--mint);
+}
+#controlView {
+  padding: 4px 7px 0;
+}
+.controlHeading {
+  justify-content: space-between;
+  padding-block: 14px;
+}
+#controlView .toolRack {
+  margin-bottom: 14px;
+}
+#controlView .toolRack button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.controlRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 0;
+  border-top: 1px solid var(--edge);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.controlRow b:not(.pendingText, .dangerText), .filePick b {
+  color: var(--mint);
+}
+.controlHeading span, .controlRow time, .controlRow small, .savedGroup small, #controlView > p,
+#liveChanges small, #voicePreview small, .boardHint, .lane small, .emptyLane {
+  color: var(--muted);
+  font-size: 12px;
+}
+.controlRow small, .savedGroup small {
+  display: block;
+  margin-top: 4px;
+}
+#controlView > p {
+  margin: 15px 0;
+}
+dialog:has(#terminalGroups), dialog:has(#usageChart), dialog:has(#routeDetails) {
+  width: min(610px, 94vw);
+}
+dialog:has(#liveChanges) {
+  width: min(860px, 94vw);
+}
+dialog p, .savedGroup, .routeList strong {
+  overflow-wrap: anywhere;
+}
+.routeList li {
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+}
+.routeList .subtle {
+  padding-inline: 8px;
+  color: var(--mint);
+}
+#groupTitle, #quotaPercent, #nightTime, #nightBudget {
+  width: 60%;
+  margin-top: 0;
+}
+.savedGroup {
+  border-bottom: 1px solid var(--edge);
+  padding: 15px 0;
+}
+.savedGroup > div {
+  flex: 1 1 135px;
+}
+.savedGroup .subtle {
+  padding-inline: 8px;
+}
+.groupRow {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 9px;
+}
+#voicePreview, .taskPreview, .fileList {
+  margin-block: 13px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #0e131e;
+  border: 1px solid var(--edge);
+  overflow: auto;
+  max-height: 250px;
+  user-select: text;
+}
+#voicePreview > p, .taskPreview {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin-top: 7px;
+}
+#voicePreview button {
+  margin-block: 8px;
+}
+#liveChanges .toolRack button {
+  margin-left: auto;
+}
+.fileList {
+  max-height: 185px;
+  padding: 6px;
+}
+.filePick {
+  width: 100%;
+  padding: 10px;
+  white-space: normal;
+  justify-content: flex-start;
+  border-radius: 7px;
+  font-size: 13px;
+  text-align: left;
+}
+.filePick span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.filePick i {
+  font-style: normal;
+  color: var(--red);
+}
+.filePick[aria-pressed=true], .filePick:hover:not(:disabled) {
+  background: var(--soft);
+}
+#usageChart .spacer {
+  flex: 1;
+}
+.usageTitle {
+  margin: 21px 0;
+  font-size: 23px;
+  font-weight: 650;
+}
+.usageTitle small, .usageBars small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 450;
+}
+.usageBars {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+.barGroup {
+  display: grid;
+  flex: 1 0 48px;
+  grid-template-rows: auto 125px auto;
+  gap: 8px;
+  font-size: 13px;
+  text-align: center;
+}
+.barGroup:focus-visible {
+  outline: 1px solid var(--mint);
+  outline-offset: -1px;
+}
+.barStack {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  background: repeating-linear-gradient(to top, var(--edge) 0 1px, transparent 1px 25%);
+}
+.barStack span {
+  display: block;
+  width: min(55%, 47px);
+}
+.slot0 { background-color: var(--mint); }
+.slot1 { background-color: var(--violet); }
+.slot2 { background-color: #f4b876; }
+.usageKey {
+  margin-block: 19px;
+}
+.usageKey > div {
+  flex: 1 1 145px;
+  font-size: 12px;
+  padding: 8px;
+  background: var(--soft);
+  border-radius: 9px;
+}
+.usageKey i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.usageKey span {
+  overflow-wrap: anywhere;
+}
+.usageKey strong {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.boardHint {
+  padding: 0 20px 12px;
+}
+#taskBoard {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(185px, 1fr));
+  gap: 10px;
+  padding: 0 15px 15px;
+  overflow: auto;
+  max-height: 485px;
+}
+.lane {
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: #0f141d;
+  padding: 0 8px 10px;
+  min-height: 154px;
+}
+.lane.over {
+  border-color: var(--mint);
+  background: #172c31;
+}
+.lane > h4 {
+  display: flex;
+  position: sticky;
+  top: 0;
+  align-items: center;
+  justify-content: space-between;
+  background: inherit;
+  border-radius: 12px;
+  padding: 12px 5px;
+  margin: 0;
+  font-size: 13px;
+}
+.lane > h4 span {
+  color: var(--muted);
+}
+.lane[data-lane="active"] h4, .lane[data-lane="active"] h4 span {
+  color: var(--violet);
+}
+.lane[data-lane="sırada"] h4, .lane[data-lane="sırada"] h4 span {
+  color: var(--mint);
+}
+.lane article {
+  background: var(--soft);
+  padding: 10px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.lane article[draggable=true] {
+  cursor: grab;
+}
+.lane article[draggable=true]:hover {
+  border-color: #457567;
+}
+.lane article + article {
+  margin-top: 8px;
+}
+.lane article p {
+  margin-block: 7px;
+  font-size: 13px;
+  line-height: 1.45;
+  max-height: 130px;
+  overflow-y: auto;
+}
+.emptyLane {
+  padding: 10px 5px;
+}
+.taskActions {
+  gap: 4px;
+}
+.taskActions button {
+  color: #b8c5d9;
+  padding-inline: 5px;
+  font-size: 12px;
+  min-width: 24px;
+  height: 27px;
+  border: 1px solid #343e4e;
+  border-radius: 7px;
+}
+.taskActions button:hover:enabled {
+  background: #31394a;
+  color: white;
+}
+.taskActions button:last-child {
+  color: var(--mint);
+  margin-left: auto;
+}
+@media (max-width: 720px) {
+  #workbench .toolRack .outlined {
+    margin-left: 0;
+  }
+  #workbench > .toolRack {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(126px,1fr));
+  }
+  #workbench > .toolRack button {
+    padding: 0 6px;
+  }
+  .controlRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .routeList li {
+    grid-template-columns: 36px minmax(0,1fr);
+  }
+  .routeList .subtle {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+#diskAge {
+  width: 34%;
+  margin-top: 0;
+}
+#diskInfo {
+  padding-top: 15px;
+  border-top: 1px solid var(--edge);
+}
+#workbench:has(#controlView:not([hidden])) + #sessions > :not(.sessionTop) {
+  display: none;
+}
+
+dialog:has(#voicePreview:not([hidden])) {
+  width: min(615px, 94vw);
+}
+dialog:has(#voicePreview:not([hidden])) .row {
+  padding-block: 8px;
+}

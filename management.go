@@ -205,7 +205,7 @@ func (a *App) state() PanelState {
 		s.Notes, _ = p.readNotes()
 		for i := range s.Studio.Tasks {
 			t := &s.Studio.Tasks[i]
-			if t.Phase != "sırada" {
+			if t.Phase != "sırada" && t.Phase != "taslak" {
 				t.Task = short(t.Task, 100)
 			}
 			t.Summary = short(t.Summary, 250)
@@ -337,6 +337,7 @@ func (a *App) snapshotUsage() (Snapshot, error) {
 
 type Request struct {
 	Action, Text, Root, Kind, ID                string
+	Expected                                    string
 	ModelTier, CheckProfile, Name               string
 	Slot, Seconds, Agents                       int
 	BackupTime                                  int64
@@ -415,6 +416,9 @@ func (a *App) change(req Request) error {
 // Both executable names and permitted arguments are fixed here. The selected
 // project directory is only ever passed as the child's working directory.
 func (a *App) child(dir string, wait bool, args ...string) error {
+	return a.titledChild(dir, wait, "", args...)
+}
+func (a *App) titledChild(dir string, wait bool, title string, args ...string) error {
 	exe := filepath.Join(filepath.Dir(a.self), "neon.exe")
 	if info, e := os.Stat(exe); e != nil || info.IsDir() {
 		return errors.New("neon.exe bulunamadı")
@@ -433,6 +437,12 @@ func (a *App) child(dir string, wait bool, args ...string) error {
 	}
 	var si windows.StartupInfo
 	si.Cb = uint32(unsafe.Sizeof(si))
+	if title != "" {
+		si.Title, err = windows.UTF16PtrFromString(title)
+		if err != nil {
+			return err
+		}
+	}
 	var pi windows.ProcessInformation
 	if err = windows.CreateProcess(application, line, nil, nil, false, windows.CREATE_NEW_CONSOLE, nil, cwd, &si, &pi); err != nil {
 		return fmt.Errorf("terminal açılamadı (%w)", err)

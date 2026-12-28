@@ -48,6 +48,18 @@
  </div>
  <div id="accounts"></div>
  <section id="terminal" class="surface"></section>
+ <section id="workbench" class="surface" aria-label="Çalışma alanı">
+  <div class="toolRack">
+   <button class="subtle" data-cmd="center" aria-controls="controlView" aria-expanded="false"><i data-icon="grid"></i>Canlı merkez</button>
+   <button class="subtle" data-cmd="usage"><i data-icon="chart"></i>Kullanım</button>
+   <button class="subtle" data-cmd="changes"><i data-icon="code"></i>Kod farkı</button>
+   <button class="subtle" data-cmd="groups"><i data-icon="terminal"></i>Gruplar</button>
+   <button class="subtle" data-cmd="resumeAll"><i data-icon="history"></i>Kurtar</button>
+   <button class="subtle" data-cmd="night"><i data-icon="moon"></i>Gece modu</button>
+   <button class="outlined" data-cmd="voiceTask"><i data-icon="mic"></i>Sesli görev</button>
+  </div>
+  <div id="controlView" hidden></div>
+ </section>
  <section id="sessions" tabindex="-1" class="surface" aria-label="Oturum merkezi"></section>
  <section id="studio" class="surface" aria-label="Görev merkezi"></section>
  <div id="below"><span id="status"></span><button id="tray" data-cmd="settings" aria-label="Bildirim alanı ayarları"></button></div>

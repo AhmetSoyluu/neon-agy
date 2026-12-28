@@ -37,6 +37,9 @@ type taskTemplate struct {
 }
 
 type taskItem struct {
+	AdaptedTo                                         string            `json:",omitempty"`
+	IssueRef                                          string            `json:",omitempty"`
+	Repairs                                           []string          `json:",omitempty"`
 	PageTest                                          *pageReport       `json:",omitempty"`
 	ScreenChecks                                      map[string]string `json:",omitempty"`
 	Review                                            *reviewProgress   `json:",omitempty"`
@@ -59,7 +62,8 @@ type entry struct {
 	ID, Label string
 }
 type board struct {
-	CallLimit                           int `json:",omitempty"`
+	RepairLimit                         *int `json:",omitempty"`
+	CallLimit                           int  `json:",omitempty"`
 	Tasks                               []taskItem
 	History                             []entry
 	Templates                           []taskTemplate `json:",omitempty"`
@@ -248,15 +252,28 @@ func (a *App) retryTask(id string) (string, error) {
 		if orig.Phase != "başarısız" && orig.Phase != "iptal" && orig.Phase != "değişiklik yok" {
 			return errors.New("yalnız başarısız, iptal edilmiş veya değişiklik olmayan görev tekrarlanabilir")
 		}
-		task, agents, branchOnly, suffix := orig.Task, orig.Agents, orig.BranchOnly, orig.ID
+		task, agents, branchOnly, suffix, issue := orig.Task, orig.Agents, orig.BranchOnly, orig.ID, orig.IssueRef
+		nextPhase := "sırada"
+		if issue != "" {
+			if latestIssue(b, issue) != orig {
+				return errors.New("bu GitHub kaydı için daha yeni görev var")
+			}
+			if orig.Phase == "iptal" {
+				nextPhase = "taslak"
+			}
+		}
 		if len(suffix) > 6 {
 			suffix = suffix[len(suffix)-6:]
 		}
 		if e := b.makeRoom(); e != nil {
 			return e
 		}
-		b.Tasks = append(b.Tasks, taskItem{ID: newID, Task: task, Phase: "sırada", Agents: agents, BranchOnly: branchOnly, When: time.Now().UnixMilli()})
-		b.log(newID, "Yeniden sıraya alındı • "+suffix)
+		b.Tasks = append(b.Tasks, taskItem{ID: newID, Task: task, IssueRef: issue, Phase: nextPhase, Agents: agents, BranchOnly: branchOnly, When: time.Now().UnixMilli()})
+		if nextPhase == "taslak" {
+			b.log(newID, "İnceleme için taslağa alındı • "+suffix)
+		} else {
+			b.log(newID, "Yeniden sıraya alındı • "+suffix)
+		}
 		return nil
 	})
 }
@@ -274,10 +291,31 @@ func (a *App) lockQueue() (func(), error) {
 	}
 	return func() { windows.CloseHandle(h) }, nil
 }
+
+// Night and recovery batches operate on a fixed snapshot. Check again at
+// the point the task is claimed, including the branch publication path.
+func (a *App) checkBatchTask(b *board, t taskItem) error {
+	if a.nightMatch != nil {
+		if b.Blocked || b.Paused {
+			return errors.New("otomasyon kapalı veya kuyruk duraklatıldı")
+		}
+		if !a.nightMatch(t) {
+			return errors.New("gece görevi sonradan değiştirildi")
+		}
+	}
+	if a.nightGate != nil {
+		return a.nightGate()
+	}
+	return nil
+}
+
 func (a *App) workQueue(only string, agent swarmAgent, check func(string) error) error {
 	return a.processQueue(only, false, agent, check)
 }
 func (a *App) processQueue(only string, resume bool, agent swarmAgent, check func(string) error) error {
+	return a.processQueueMode(only, resume, false, agent, check)
+}
+func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent, check func(string) error) error {
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce hesap bağlayın")
 	}
@@ -295,6 +333,13 @@ func (a *App) processQueue(only string, resume bool, agent swarmAgent, check fun
 	}
 	defer unlock()
 	var saved *workerPlan
+	if adapt {
+		only, e = a.prepareAdapted(only)
+		if e != nil {
+			return e
+		}
+		fmt.Println("  Neon • Yeni HEAD üzerinde dal görevi", only)
+	}
 	if resume {
 		saved, e = a.loadSteps(only)
 		if e != nil {
@@ -338,6 +383,9 @@ func (a *App) processQueue(only string, resume bool, agent swarmAgent, check fun
 					if t.Phase != "sırada" {
 						continue
 					}
+				}
+				if err := a.checkBatchTask(b, t); err != nil {
+					return err
 				}
 				next = t
 				startedAt = time.Now().UnixMilli()
@@ -413,6 +461,7 @@ func (a *App) processQueue(only string, resume bool, agent swarmAgent, check fun
 			return err
 		}
 		if phase == "tamamlandı" {
+			a.rememberRepair(next.ID)
 			a.recordDaily("done", finishedAt-startedAt)
 		} else if phase == "başarısız" {
 			a.recordDaily("failed", finishedAt-startedAt)
@@ -444,8 +493,8 @@ func (a *App) editTask(id, task string, agents int) error {
 			return errors.New("bu projede otomasyon kapalı")
 		}
 		t := b.find(id)
-		if t == nil || t.Phase != "sırada" || t.Owner != "" {
-			return errors.New("yalnız sıradaki görev düzenlenebilir")
+		if t == nil || (t.Phase != "sırada" && t.Phase != "taslak") || t.Owner != "" {
+			return errors.New("yalnız taslak veya sıradaki görev düzenlenebilir")
 		}
 		t.Task = task
 		if agents >= 0 {
@@ -545,8 +594,14 @@ func (a *App) queue(args []string) error {
 		}
 		for _, t := range b.Tasks {
 			line := fmt.Sprintf("%s %s %s", t.ID, t.Phase, short(t.Task, 90))
+			if len(t.Repairs) > 0 {
+				line += " [" + strings.Join(t.Repairs, " → ") + "]"
+			}
 			if t.ModelCalls > 0 {
 				line += fmt.Sprintf(" [%d çağrı]", t.ModelCalls)
+			}
+			if t.AdaptedTo != "" {
+				line += " [uyarlandı " + t.AdaptedTo + "]"
 			}
 			if t.WorkersPending {
 				line += fmt.Sprintf(" [%d/%d uzman kayıtlı]", t.savedWorkers(), t.Agents)
@@ -619,7 +674,7 @@ func (a *App) queue(args []string) error {
 		if len(args) == 2 {
 			return a.alter(func(b *board) error {
 				t := b.find(args[1])
-				if t == nil || t.Owner != "" || (t.Phase != "sırada" && t.Phase != "kesildi" && !(t.Phase == "başarısız" && t.WorkersPending)) {
+				if t == nil || t.Owner != "" || (t.Phase != "taslak" && t.Phase != "sırada" && t.Phase != "kesildi" && !(t.Phase == "başarısız" && t.WorkersPending)) {
 					return errors.New("yalnız sıradaki, yarım kalan veya kesilen görev iptal edilebilir")
 				}
 				t.WorkersPending = false
@@ -627,6 +682,10 @@ func (a *App) queue(args []string) error {
 				b.log(t.ID, t.Phase)
 				return nil
 			})
+		}
+	case "uyarla":
+		if len(args) == 2 {
+			return a.adaptTask(args[1], modelAgent, nil)
 		}
 	case "surdur", "sürdür":
 		if len(args) == 2 {
@@ -655,7 +714,7 @@ func (a *App) queue(args []string) error {
 		}
 		return a.runQueue("")
 	}
-	return errors.New("neon kuyruk [ekle [--ajan 1|2|3|otomatik] [--dal] METİN|duzenle ID [--ajan ...] METİN|one ID|temizle|liste|baslat|duraklat|devam|tekrarla ID|iptal ID|surdur ID|kurtar ID|dogrula ID]")
+	return errors.New("neon kuyruk [ekle [--ajan 1|2|3|otomatik] [--dal] METİN|duzenle ID [--ajan ...] METİN|one ID|temizle|liste|baslat|duraklat|devam|tekrarla ID|iptal ID|surdur ID|uyarla ID|kurtar ID|dogrula ID]")
 }
 func (a *App) runQueue(id string) error {
 	stop := markSession()
@@ -824,10 +883,17 @@ func (a *App) templateCommand(args []string) error {
 func (a *App) projectOptions(args []string) error {
 	if len(args) > 0 {
 		if len(args) != 2 {
-			return errors.New("neon proje izin normal|atla|genel | butce 0–200 | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
+			return errors.New("neon proje izin normal|atla|genel | butce 0–200 | duzeltme 0–5 | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
 		}
 		if err := a.alter(func(b *board) error {
 			switch args[0] {
+			case "duzeltme", "düzeltme":
+				n, e := parseCallLimit(args[1])
+				if e != nil || n > maxRepairLimit {
+					return fmt.Errorf("düzeltme sınırı 0–%d olmalı", maxRepairLimit)
+				}
+				b.RepairLimit = &n
+				return nil
 			case "butce", "bütçe":
 				n, e := parseCallLimit(args[1])
 				if e != nil {
@@ -919,6 +985,7 @@ func (a *App) projectOptions(args []string) error {
 		budget = fmt.Sprintf("%d", b.CallLimit)
 	}
 	fmt.Printf("%s\nİzin %s • Otomasyon %t • Otomatik hafıza %t • MCP kuyruğu %t • Ajan %s • Model %s • Kontrol %s • Görsel %t • Hatada devam %t • Görev başına çağrı %s\n", a.project, b.Permission, !b.Blocked, !b.NoMemory, b.AllowMCP, agents, tier, checkMode, !b.NoVisual, b.ContinueOnError, budget)
+	fmt.Printf("Düzeltme sınırı %d\n", b.repairLimit())
 	return e
 }
 func (a *App) studioCommand(c string, args []string) error {
@@ -961,11 +1028,27 @@ func (a *App) studioCommand(c string, args []string) error {
 		}
 		return errors.New("neon geri ID")
 	case "ozet":
+		if len(args) > 0 {
+			if len(args) < 2 || args[0] != "--ara" {
+				return errors.New("neon ozet [--ara HEDEF]")
+			}
+			s, e := a.relevantContext(strings.Join(args[1:], " "))
+			fmt.Print(s)
+			return e
+		}
 		s, e := a.contextBrief()
 		fmt.Print(s)
 		return e
 	case "model":
 		b, _ := a.view()
+		if len(args) > 0 && args[0] == "--neden" {
+			advice := a.recommendModel(strings.Join(args[1:], " "), b.ModelTier)
+			if advice.Model == "" {
+				advice.Model = "CLI varsayılanı"
+			}
+			fmt.Println(advice.Model + " • " + advice.Reason)
+			return nil
+		}
 		fmt.Println(a.selectModelFor(strings.Join(args, " "), b.ModelTier))
 		return nil
 	case "tahmin":

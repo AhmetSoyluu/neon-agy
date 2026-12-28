@@ -195,6 +195,7 @@ func (a *App) accountsForModel(model string) [slots]Account {
 		wg.Go(func() { list[n-1] = a.inspect(n, model) })
 	}
 	wg.Wait()
+	a.observeReadings(model, list)
 	return list
 }
 
@@ -320,6 +321,8 @@ type Pool struct {
 	known                 [slots]bool
 	reset                 [slots]time.Time
 	earliest              time.Time
+	reserved              [slots]int
+	reserveUntil          [slots]time.Time
 }
 
 // A terminal can stay open longer than a quota window. Recheck older
@@ -337,6 +340,9 @@ func (p *Pool) remember(n int, until time.Time) {
 
 func (p *Pool) unavailable() error {
 	message := "bu tur için kullanılabilir hesap kalmadı"
+	if p.reserved != [slots]int{} {
+		message += ". Terminal rezervi korundu. Ayarlar için neon kota yazın"
+	}
 	if !p.earliest.IsZero() {
 		message += ". En erken bilinen yenilenme " + until(p.earliest)
 	}

@@ -160,12 +160,17 @@ func (a *App) mediaStatus(model string) error {
 		Short, Weekly string
 	}
 	var all [slots]info
+	policy, err := a.readQuotaPolicy()
+	if err != nil {
+		return err
+	}
 	ready := 0
 	for i, acct := range a.accountsForModel(model) {
 		s := info{Slot: i + 1, Ready: acct.err == nil, Short: strings.TrimSpace(pct(acct.q.Short)), Weekly: strings.TrimSpace(pct(acct.q.Weekly))}
 		s.Empty, _ = acct.q.exhausted()
 		all[i] = s
-		if s.Ready && !s.Empty && (!a.cfg.Manual || i+1 == a.cfg.Active) && (ready == 0 || i+1 == a.cfg.Active) {
+		protected, _ := blockedByReserve(policy.Reserves[i], acct)
+		if s.Ready && !s.Empty && !protected && (!a.cfg.Manual || i+1 == a.cfg.Active) && (ready == 0 || i+1 == a.cfg.Active) {
 			ready = i + 1
 		}
 	}
@@ -228,7 +233,7 @@ func (a *App) mediaPool(model string, inspect func(int, string) Account, run fun
 	quotaSeen := false
 	for attempts := 0; attempts < slots; attempts++ {
 		n, err := a.nextSlot(&pool, model, inspect)
-		quotaSeen = quotaSeen || pool.sharedEmpty
+		quotaSeen = quotaSeen || pool.sharedEmpty || pool.reserved != [slots]int{}
 		if err != nil {
 			return mediaReply{Exhausted: quotaSeen}, err
 		}

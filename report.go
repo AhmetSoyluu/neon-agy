@@ -22,6 +22,7 @@ type dailyStat struct {
 type reportTaskSummary struct {
 	Total           int            `json:"total"`
 	Queued          int            `json:"queued"`
+	Drafts          int            `json:"drafts"`
 	Done            int            `json:"done"`
 	Failed          int            `json:"failed"`
 	Canceled        int            `json:"canceled"`
@@ -161,7 +162,7 @@ func formatReportMarkdown(rep projectReport) string {
 	}
 	fmt.Fprintf(&b, "## %s\n\n", title)
 	t := rep.Tasks
-	fmt.Fprintf(&b, "- **Görev özeti**: %d toplam · %d tamamlandı · %d sırada · %d başarısız · %d dal\n", t.Total, t.Done, t.Queued, t.Failed, t.Branches)
+	fmt.Fprintf(&b, "- **Görev özeti** · %d toplam · %d tamamlandı · %d sırada · %d taslak · %d başarısız · %d dal\n", t.Total, t.Done, t.Queued, t.Drafts, t.Failed, t.Branches)
 	if t.AvgDurationMs > 0 {
 		fmt.Fprintf(&b, "- **Ortalama süre**: %s (toplam %s)\n", formatDurationShort(t.AvgDurationMs), formatDurationShort(t.TotalDurationMs))
 	}
@@ -226,6 +227,8 @@ func (a *App) buildReport(now time.Time) (projectReport, error) {
 			switch t.Phase {
 			case "sırada":
 				rep.Tasks.Queued++
+			case "taslak":
+				rep.Tasks.Drafts++
 			case "tamamlandı":
 				rep.Tasks.Done++
 			case "başarısız":
@@ -317,7 +320,7 @@ func (a *App) reportCommand(args []string) error {
 		}
 		fmt.Printf("\n  NEON %s  /  Proje ve 7 günlük rapor (%s)\n\n", rep.Version, title)
 		t := rep.Tasks
-		fmt.Printf("  Görevler    %d toplam · %d tamamlandı · %d sırada · %d başarısız · %d aktif dal\n", t.Total, t.Done, t.Queued, t.Failed, t.Branches)
+		fmt.Printf("  Görevler    %d toplam · %d tamamlandı · %d sırada · %d taslak · %d başarısız · %d aktif dal\n", t.Total, t.Done, t.Queued, t.Drafts, t.Failed, t.Branches)
 		if t.AvgDurationMs > 0 {
 			fmt.Printf("  Süre        Ortalama %s · Toplam %s\n", formatDurationShort(t.AvgDurationMs), formatDurationShort(t.TotalDurationMs))
 		}

@@ -42,15 +42,33 @@ func pause(ctx context.Context, interrupt <-chan struct{}, delay time.Duration) 
 
 // Only sleep for a known quota stop on every eligible account.
 // A missing login or an offline quota service isn't an exhausted account.
-func (a *App) waitWindow(model string) (until time.Time, estimated bool, ok bool) {
+func (a *App) waitWindow(model string, p *Pool) (until time.Time, estimated bool, ok bool) {
 	e := a.hub(func(h *hubState) bool {
 		now := time.Now().UnixMilli()
+		var current quotaPolicy
+		if p.reserved != [slots]int{} {
+			var err error
+			current, err = a.readQuotaPolicy()
+			if err != nil {
+				return false
+			}
+		}
 		for i, id := range a.cfg.IDs {
 			if id == "" || a.cfg.Manual && i+1 != a.cfg.Active {
 				continue
 			}
 			k := a.quotaKey(i+1, model)
 			at := h.Empty[k]
+			if p.reserved[i] != 0 {
+				if current.Reserves[i] != p.reserved[i] {
+					until = time.Time{}
+					return false
+				}
+				if current.Reserves[i] == 100 {
+					continue
+				}
+				at = max(at, p.reserveUntil[i].UnixMilli())
+			}
 			if at <= now {
 				until = time.Time{}
 				return false
@@ -66,7 +84,7 @@ func (a *App) waitWindow(model string) (until time.Time, estimated bool, ok bool
 
 // Re-evaluate wall time and local deadlines after sleep/hibernate. Reading
 // the hub once a minute does not poll the provider or spend model quota.
-func (a *App) waitForReset(o Options, until time.Time, estimated bool) error {
+func (a *App) waitForReset(o Options, until time.Time, estimated bool, p *Pool) error {
 	for {
 		if a.job.WaitUntil != until.UnixMilli() || a.job.WaitEstimated != estimated {
 			a.job.Slot = 0
@@ -85,7 +103,7 @@ func (a *App) waitForReset(o Options, until time.Time, estimated bool) error {
 			return nil
 		}
 		var ok bool
-		until, estimated, ok = a.waitWindow(o.Model)
+		until, estimated, ok = a.waitWindow(o.Model, p)
 		if !ok {
 			return nil
 		}
@@ -120,14 +138,14 @@ func (a *App) chooseWithWait(p *Pool, o Options, inspect func(int, string) Accou
 			}
 			return v
 		}
-		n, e := a.nextSlot(p, o.Model, probe)
+		n, e := a.chooseQuotaSlot(p, o.Model, probe, o.interrupt)
 		if e == nil || !o.waitQuota || errors.Is(e, context.Canceled) {
 			return n, e
 		}
-		until, estimated, ok := a.waitWindow(o.Model)
+		until, estimated, ok := a.waitWindow(o.Model, p)
 		switch {
 		case ok:
-			if err := a.waitForReset(o, until, estimated); err != nil {
+			if err := a.waitForReset(o, until, estimated, p); err != nil {
 				return 0, err
 			}
 			failures = 0

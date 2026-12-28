@@ -59,6 +59,7 @@ type Dashboard struct {
 	proving  sync.Mutex
 	pages    sync.Mutex
 	mapping  sync.Mutex
+	diffing  sync.Mutex
 	reviewer swarmAgent
 }
 
@@ -98,6 +99,39 @@ func (d *Dashboard) handle(r Request) (any, error) {
 	}
 	if r.Action == "state" {
 		return a.state(), nil
+	}
+	if r.Action == "usageHistory" {
+		return a.quotaHistory(), nil
+	}
+	if r.Action == "retentionDays" {
+		return a.retentionDays()
+	}
+	if r.Action == "nightReport" {
+		root, err := a.selectedProject(r.Root)
+		if err != nil {
+			return nil, err
+		}
+		a.cwd, a.project = root, root
+		return a.nightSummary()
+	}
+	if r.Action == "liveDiff" {
+		if !d.diffing.TryLock() {
+			return nil, errors.New("değişiklikler okunuyor")
+		}
+		defer d.diffing.Unlock()
+		root, err := a.selectedProject(r.Root)
+		if err != nil || !unredirected(root) || !sameLocalPath(repository(root), root) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		return localDiff(root, r.Text)
+	}
+	if r.Action == "terminalGroups" {
+		root, err := a.selectedProject(r.Root)
+		if err != nil {
+			return nil, err
+		}
+		a.cwd, a.project = root, root
+		return a.terminalGroups()
 	}
 	if r.Action == "refresh" {
 		if !d.refresh.TryLock() {
@@ -211,6 +245,66 @@ func (d *Dashboard) handle(r Request) (any, error) {
 	defer d.edit.Unlock()
 	var err error
 	switch r.Action {
+	case "diskReport":
+		return a.diskReport(r.Seconds, r.Value)
+	case "setRetention":
+		err = a.setRetention(r.Seconds)
+	case "installLatest":
+		v := a.lastVersion()
+		if !r.Value || !v.Newer || v.Asset == "" || v.Version != r.Text {
+			return nil, errors.New("önce güncellemeleri denetleyin ve sürümü onaylayın")
+		}
+		return a.installLatest(r.Text)
+	case "quotaReserve":
+		err = a.setQuotaReserve(r.Slot, r.Seconds)
+	case "quotaPriority":
+		err = a.setQuotaPriority(r.Value)
+	case "groupStart", "groupSave", "groupRemove":
+		root, e := a.selectedProject(r.Root)
+		if e != nil {
+			return nil, e
+		}
+		a.cwd, a.project = root, root
+		switch r.Action {
+		case "groupStart":
+			err = a.openTerminalGroup(r.Name)
+		case "groupSave":
+			err = a.saveGroupJSON(r.Name, r.Text)
+		case "groupRemove":
+			err = a.saveGroup(terminalGroup{Name: r.Name}, true)
+		}
+	case "boardDrop", "saveDraft", "nightStart":
+		root, e := a.selectedProject(r.Root)
+		if e != nil || !unredirected(root) || !sameLocalPath(root, repository(root)) {
+			return nil, errors.New("Git projesini yeniden seçin")
+		}
+		a.cwd, a.project = root, root
+		switch r.Action {
+		case "boardDrop":
+			var reviewed *taskItem
+			if r.Kind == "taslak" && r.Text == "sırada" {
+				reviewed = &taskItem{Task: r.Expected, Agents: r.Agents, BranchOnly: r.Branch != nil && *r.Branch}
+			}
+			err = a.dropReviewedTask(r.ID, r.Kind, r.Text, r.Name, reviewed)
+		case "saveDraft":
+			err = a.addDraft(r.Text, r.Agents, r.Branch != nil && *r.Branch)
+		case "nightStart":
+			clock, valid := time.Parse("15:04", r.Text)
+			if valid != nil || clock.Format("15:04") != r.Text || r.Seconds < 1 || r.Seconds > 200 {
+				return nil, errors.New("saat SS:DD biçiminde ve bütçe 1–200 olmalı")
+			}
+			board, e := a.view()
+			if e != nil || board.Paused || board.Blocked || !slices.ContainsFunc(board.Tasks, func(t taskItem) bool { return t.Phase == "sırada" && t.Owner == "" }) {
+				return nil, errors.New("başlatılabilir kuyruk yok")
+			}
+			err = a.child(root, false, "_project", "gece", "--bitis", r.Text, "--butce", strconv.Itoa(r.Seconds))
+		}
+	case "resumeAll":
+		c, e := a.selectedHistory(r.Root)
+		if e != nil {
+			return nil, e
+		}
+		err = c.child(c.cwd, false, "_project", "don", "--ac")
 	case "studioDoctorFix":
 		if recent := a.preferences().Recent; len(recent) > 0 && r.Root != "" && strings.EqualFold(resolveProject(recent[0]), r.Root) {
 			a.cwd = r.Root
@@ -557,6 +651,7 @@ func runDesktop() error {
 	defer stopExit()
 	v.SetSize(int(min(w, 760*dpi/96)), int(min(h, 615*dpi/96)), webview.HintMin)
 	d := Dashboard{base: *a, hwnd: uintptr(v.Window())}
+	go func() { _ = a.sweepIfDue() }()
 	if time.Since(time.UnixMilli(a.lastVersion().Checked)) > 24*time.Hour {
 		go func() { _, _ = a.remoteVersion() }()
 	}

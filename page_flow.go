@@ -69,7 +69,7 @@ func readPageFlow(dir string) (*pageFlow, error) {
 	for i, step := range cfg.Steps {
 		ok := false
 		switch step.Action {
-		case "visible", "hidden", "click":
+		case "visible", "hidden", "click", "focus", "focused", "check", "uncheck", "checked", "unchecked", "enabled", "disabled":
 			ok = step.Value == nil
 		case "fill", "select", "value", "text":
 			ok = step.Value != nil && len(*step.Value) <= 512 && !hasSecret(*step.Value) &&
@@ -90,6 +90,7 @@ type pageResult struct {
 	OK         bool   `json:"ok"`
 	Completed  int    `json:"completed"`
 	FailedStep int    `json:"failedStep,omitempty"`
+	Action     string `json:"action,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
 
@@ -121,6 +122,9 @@ var pageIssues = map[string]string{
 	"option":      "seçenek bulunamadı",
 	"wrong_text":  "beklenen metin görünmedi",
 	"wrong_value": "alan değeri beklenenle eşleşmedi",
+	"wrong_state": "etkinlik durumu beklenenle eşleşmedi",
+	"wrong_check": "onay kutusu beklenen durumda değil",
+	"wrong_focus": "klavye odağı öğeye geçmedi",
 	"navigation":  "sayfaya erişilemiyor",
 }
 
@@ -149,6 +153,9 @@ func (row pageResult) detail() string {
 		return fmt.Sprintf("%s • Geçti (%d adım)", name, row.Completed)
 	}
 	if row.FailedStep > 0 {
+		if row.Action != "" {
+			return fmt.Sprintf("%s • %d. adım (%s) • %s", name, row.FailedStep, row.Action, row.Reason)
+		}
 		return fmt.Sprintf("%s • %d. adımda %s", name, row.FailedStep, row.Reason)
 	}
 	return name + " • " + row.Reason
@@ -170,6 +177,11 @@ func checkPageFlow(root, out string, cfg *pageFlow) (pageReport, error) {
 		cfg = &pageFlow{Steps: []pageStep{}}
 	}
 	rows, err := captureViews(root, out, cfg)
+	for i, row := range rows {
+		if row.FailedStep > 0 && row.FailedStep <= len(cfg.Steps) {
+			rows[i].Action = cfg.Steps[row.FailedStep-1].Action
+		}
+	}
 	return pageReport{
 		OK:    err == nil && len(rows) == 3 && rows[0].OK && rows[1].OK && rows[2].OK,
 		Steps: len(cfg.Steps), Screens: rows, Output: out,
@@ -186,7 +198,9 @@ func (a *App) flowPreview(dir string) (pageReport, error) {
 	if root == "" {
 		return pageReport{}, errors.New("statik index.html bulunamadı")
 	}
-	return checkPageFlow(root, filepath.Join(a.root, "previews", runID()), cfg)
+	out := filepath.Join(a.root, "previews", runID())
+	defer a.trackPreviewOutput(out)
+	return checkPageFlow(root, out, cfg)
 }
 
 func (a *App) flowCommand(args []string) error {
@@ -240,6 +254,7 @@ func (a *App) verifyPageFlow(dir string, config *pageFlow) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer a.trackPreviewOutput(out)
 	defer os.RemoveAll(out)
 	report, err := checkPageFlow(root, out, config)
 	if err != nil {

@@ -329,7 +329,15 @@ func (a *App) projectEvent(action string, src io.Reader) any {
 		}
 		return nil
 	}
+	if action == "_write" && (a.job.Kind == "review" || a.job.Kind == "plan") {
+		return deny("bu görev salt okunur")
+	}
 	if action == "_memory" {
+		switch a.job.Kind {
+		case "plan", "review", "repair", "swarm":
+			// These roles receive only their explicit task context.
+			return struct{}{}
+		}
 		content, e := a.contextBrief()
 		if e != nil {
 			return struct{}{}

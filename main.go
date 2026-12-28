@@ -101,6 +101,14 @@ func worksOffline(args []string) bool {
 		return !slices.Contains(args[1:], "--duzelt")
 	case "rota":
 		return !slices.Contains(args[1:], "--canli")
+	case "gece":
+		return len(args) == 2 && args[1] == "rapor" || slices.Contains(args[1:], "--kuru")
+	case "don", "dön":
+		return len(args) == 1
+	case "grup":
+		return len(args) < 2 || args[1] != "ac"
+	case "github", "kota", "disk", "guncelle", "temizle":
+		return true
 	case "oturumlar", "yedekler", "rapor", "gorsel", "akis", "akış", "harita":
 		return true
 	}
@@ -147,6 +155,13 @@ func dispatch(args []string) error {
 	var command string
 	if len(args) > 0 {
 		command = args[0]
+	}
+	if command == "guncelle" && len(args) == 2 && args[1] == "kur" {
+		msg, e := a.installLatest()
+		if e == nil {
+			fmt.Println(msg)
+		}
+		return e
 	}
 	if command == "mcp" {
 		return a.mcp(args[1:])
@@ -224,6 +239,9 @@ func dispatch(args []string) error {
 			return a.setup(count)
 		}
 	}
+	if command == "" {
+		_ = a.sweepIfDue()
+	}
 	if command == "oturumlar" {
 		return a.historyCommand(args[1:])
 	}
@@ -237,6 +255,18 @@ func dispatch(args []string) error {
 		a.project = canonical(a.cwd)
 	}
 	switch command {
+	case "disk":
+		return a.diskCommand(args[1:])
+	case "kota":
+		return a.quotaPolicyCommand(args[1:], os.Stdout)
+	case "gece":
+		return a.nightCommand(args[1:])
+	case "don", "dön":
+		return a.recoveryBatchCommand(args[1:])
+	case "github":
+		return a.gitHubCommand(args[1:])
+	case "grup":
+		return a.groupCommand(args[1:])
 	case "sikistir":
 		return a.compact(args[1:])
 	case "auto", "kuyruk", "dal", "sablon", "şablon", "rapor", "gecmis", "geri", "proje", "temizle", "ozet", "model", "guncelle", "telefon", "gorsel", "akis", "akış", "harita", "denetle", "tahmin":
@@ -298,6 +328,15 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
+  neon gece --bitis 09:00 [--butce 24] [--kuru] [--surdur | "Görev"]
+  neon gece rapor             Son gece çalışmasının şifreli proje raporu
+  neon don [--ac|--gorevler]   Bekleyen konuşmaları veya yarım işleri seçerek sürdür
+  neon kota [--json]          Hesap rezervi ve yenilenme önceliği
+  neon kota rezerv HESAP YÜZDE | neon kota oncelik ac|kapat
+  neon grup liste | kaydet AD ETİKET=KLASÖR ... | ac AD | sil AD
+  neon github al NUMARA | goster ID | onayla ID | incele ID
+  neon proje duzeltme 0–5     Testten sonra düzeltme turu sınırı
+  neon kuyruk uyarla ID       Değişen Git tabanına göre yarım işi değerlendir
   neon auto [--ajan 1|2|3|otomatik] [--dal] "Görev"   Planla, uzmanlara böl, test et, düzelt ve incele
   neon kuyruk                 liste, ekle [--ajan ...] [--dal] "Görev", duzenle ID, one ID, temizle, baslat, duraklat, devam, tekrarla ID, iptal ID, surdur ID, kurtar ID, dogrula ID
   neon dal                    liste, uygula ID, sil ID — İzole neon/* dallarını yönet
@@ -312,10 +351,10 @@ const helpText = `
   neon gecmis                 Projenin zaman çizelgesi ve değişiklik kimlikleri
   neon geri ID                Doğrulanmış değişiklik grubunu geri al
   neon sikistir [geri]        Son boşta olan konuşmayı yedekli sıkıştır
-  neon ozet                   Oturum için kısa proje özeti
+  neon ozet [--ara HEDEF]     Oturum için kısa proje özeti
   neon proje                  İzin, hafıza, otomasyon, ajan, model, kontrol, görsel ve devam ayarları
   neon proje butce 0–200      Auto için görev başına çağrı sınırı. 0 sınırsızdır
-  neon model "Görev"          Kurulu modellerden öneri al
+  neon model [--neden] "Görev" Kurulu modellerden öneri al
   neon tahmin                 Son ölçümlerden tahmini kalan süreyi gör
   neon denetle                Yerel değişiklikleri bağımsız ajana incelet
   neon harita [HEDEF] [--json] İlgili dosyaları, bağlantıları ve testleri yerelde bul
@@ -323,7 +362,8 @@ const helpText = `
   neon gorsel [KLASÖR]        Yerel index.html sayfasını iki boyutta görüntüle
   neon telefon                Mobil erişim ve eşleştirme komutları
   neon mcp                    Claude Code ve Codex için stdio sunucusu
-  neon guncelle [dogrula ZIP] GitHub sürümünü denetle veya indirilen paketin SHA-256 özetini doğrula
+  neon disk [--json | temizle | sure GÜN] Önizlemeler ve geçici dosyalar, 0 = otomatik kapalı
+  neon guncelle [kur | dogrula ZIP] GitHub sürümünü denetle, kur veya ZIP özetini doğrula
   neon swarm [--ajan ...] [--dal] "Görev"   Ayrı Git çalışma alanlarında planla, uygula ve sına
   neon hafiza                 Projenin notlarını, kararlarını ve görevlerini göster
   neon hafiza karar "Not"     Proje hafızasına karar yaz (ekle, gorev, bitti, sil)

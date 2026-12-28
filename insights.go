@@ -76,6 +76,10 @@ func estimateMins(rows []sample) int {
 		return 0
 	}
 	mins := dt * last.Fraction / used
+	// Binary fractions can turn an exact six minutes into 6.000000000000001.
+	if rounded := math.Round(mins); math.Abs(mins-rounded) < 1e-9 {
+		mins = rounded
+	}
 	if reset, e := time.Parse(time.RFC3339, last.Reset); e == nil && reset.Sub(time.UnixMilli(last.At)).Minutes() <= mins {
 		return 0
 	}
@@ -84,73 +88,6 @@ func estimateMins(rows []sample) int {
 func (a *App) meter(cards [slots]PanelAccount, now int64) [slots]estimate {
 	out, _ := a.meterWithTrends(cards, now)
 	return out
-}
-func (a *App) meterWithTrends(cards [slots]PanelAccount, now int64) ([slots]estimate, [slots]TrendSet) {
-	var out [slots]estimate
-	var trends [slots]TrendSet
-	release, e := a.guard(meterGuard)
-	if e != nil {
-		return out, trends
-	}
-	defer release()
-	path := filepath.Join(a.root, "meter.bin")
-	r := readings{}
-	if loadPrivate(path, &r) != nil {
-		return out, trends
-	}
-	keep := readings{}
-	for i, c := range cards {
-		for j, q := range []Quota{c.Gemini, c.Other} {
-			var shortRows, weeklyRows []sample
-			for bi, bucket := range []*Bucket{q.Short, q.Weekly} {
-				if !c.Ready || bucket == nil || bucket.Fraction == nil || bucket.Disabled || a.cfg.IDs[i] == "" {
-					continue
-				}
-				key := a.cfg.IDs[i] + "/" + bucket.ID
-				rows := r[key]
-				if len(rows) > 0 {
-					prev := rows[len(rows)-1]
-					if prev.Reset != bucket.Reset || prev.Fraction < *bucket.Fraction || now-prev.At > 3600000 || now < prev.At {
-						rows = nil
-					}
-				}
-				if len(rows) == 0 || now-rows[len(rows)-1].At >= 30000 {
-					rows = append(rows, sample{now, *bucket.Fraction, bucket.Reset})
-				}
-				rows = rows[max(0, len(rows)-120):]
-				keep[key] = rows
-				if bi == 0 {
-					shortRows = rows
-				} else {
-					weeklyRows = rows
-				}
-				value := estimateMins(rows)
-				field := &out[i].Gemini
-				if j == 1 {
-					field = &out[i].Other
-				}
-				if value > 0 && (*field == 0 || value < *field) {
-					*field = value
-				}
-			}
-			chosen := shortRows
-			if len(chosen) < 2 {
-				chosen = weeklyRows
-			}
-			if j == 0 {
-				trends[i].Gemini = buildTrend(chosen)
-			} else {
-				trends[i].Other = buildTrend(chosen)
-			}
-		}
-	}
-	for k, rows := range r {
-		if _, ok := keep[k]; !ok && len(rows) > 0 && now-rows[len(rows)-1].At < 3600000 {
-			keep[k] = rows
-		}
-	}
-	_ = savePrivate(path, keep)
-	return out, trends
 }
 func (a *App) forecastCLI() error {
 	snap, e := a.snapshot()
@@ -171,7 +108,7 @@ func durationLabel(n int) string {
 	return fmt.Sprintf("yaklaşık %d dk", n)
 }
 
-const currentVersion = "5.0.0"
+const currentVersion = "6.0.0"
 
 type updateInfo struct {
 	Version   string
@@ -179,6 +116,7 @@ type updateInfo struct {
 	Newer     bool
 	URL       string `json:",omitempty"`
 	Asset     string `json:",omitempty"`
+	Digest    string `json:",omitempty"`
 	SHA256URL string `json:",omitempty"`
 }
 
@@ -234,6 +172,7 @@ func parseReleaseJSON(raw []byte, now int64) (updateInfo, bool) {
 		Draft, Prerelease bool
 		Assets            []struct {
 			Name               string `json:"name"`
+			Digest             string `json:"digest"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
@@ -254,6 +193,7 @@ func parseReleaseJSON(raw []byte, now int64) (updateInfo, bool) {
 		switch asset.Name {
 		case name:
 			info.Asset = asset.BrowserDownloadURL
+			info.Digest = asset.Digest
 		case name + ".sha256":
 			info.SHA256URL = asset.BrowserDownloadURL
 		}

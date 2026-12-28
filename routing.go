@@ -5,16 +5,20 @@ import "time"
 // Route data may be exposed over MCP. Never include account IDs, paths,
 // addresses, session keys, provider responses or raw sign-in errors.
 type routeSlot struct {
-	Slot       int    `json:"slot"`
-	Load       int    `json:"load"`
-	State      string `json:"state"`
-	Weight     int    `json:"weight,omitempty"`
-	MeasuredAt int64  `json:"measured_at,omitempty"`
-	RetryAt    int64  `json:"retry_at,omitempty"`
-	Estimated  bool   `json:"estimated,omitempty"`
+	ReservePct int            `json:"reserve_pct"`
+	Forecast   *quotaForecast `json:"forecast,omitempty"`
+	Slot       int            `json:"slot"`
+	Load       int            `json:"load"`
+	State      string         `json:"state"`
+	Weight     int            `json:"weight,omitempty"`
+	MeasuredAt int64          `json:"measured_at,omitempty"`
+	RetryAt    int64          `json:"retry_at,omitempty"`
+	Estimated  bool           `json:"estimated,omitempty"`
 }
 
 type routePlan struct {
+	Priority  bool             `json:"priority"`
+	Waiting   []renewalPlace   `json:"waiting"`
 	Group     string           `json:"group"`
 	Policy    string           `json:"policy"`
 	Live      bool             `json:"live"`
@@ -47,11 +51,20 @@ func (a *App) route(p *Pool, model string, h *hubState, prefs Preferences, own s
 
 	var eligible [slots]bool
 	now := time.Now()
+	var meter *quotaLedger
+	var policy quotaPolicy
+	if own == "" {
+		meter, _ = a.readMeter()
+		policy, _ = a.readQuotaPolicy()
+		r.Priority = policy.Priority
+		r.Waiting = renewalOrder(h, model, now.UnixMilli(), r.Priority)
+	}
 	canWait := true
 	for i := range slots {
 		n := i + 1
 		item := &r.Slots[i]
 		item.Slot = n
+		item.ReservePct = policy.Reserves[i]
 		key := a.quotaKey(n, model)
 		switch {
 		case key == "" && (own == "" || a.cfg.IDs != [slots]string{}):
@@ -97,6 +110,13 @@ func (a *App) route(p *Pool, model string, h *hubState, prefs Preferences, own s
 		}
 		if item.RetryAt > 0 && (r.RetryAt == 0 || item.RetryAt < r.RetryAt) {
 			r.RetryAt, r.Estimated = item.RetryAt, item.Estimated
+		}
+		if meter != nil && (item.State == "confirmed" || item.State == "probe") {
+			var q *Quota
+			if live != nil {
+				q = &live[i].q
+			}
+			item.Forecast = meter.forecast(a.cfg.IDs[i], r.Group, now.UnixMilli(), q)
 		}
 		eligible[i] = item.State == "probe" || item.State == "confirmed" || item.State == "unknown"
 	}

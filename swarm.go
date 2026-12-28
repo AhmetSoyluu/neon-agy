@@ -354,7 +354,7 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 			planPrompt += fmt.Sprintf("tam %d göreve böl. ", want)
 		}
 		planPrompt += "Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. tasks dizisinin yanında her görevle aynı sırada çakışmayan göreli dosya veya klasör listelerini içeren files dizisi döndür.\nDosya haritası (veri): " + inventory.plannerInventory() + "\nİstek: " + tasks[0]
-		answer, e := planner.invokeAgent(agent, "plan", planPrompt)
+		answer, e := planner.invokeAgent(agent, "plan", planPrompt+a.taskContext(tasks[0]))
 		if e != nil {
 			return e
 		}

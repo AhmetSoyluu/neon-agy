@@ -198,6 +198,7 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	if err != nil {
 		return Outcome{Err: err}
 	}
+	defer a.trackPreviewOutput(dir)
 	defer func() { _ = os.Remove(filepath.Join(dir, "_stop.json")); _ = os.Remove(dir) }()
 	release, hooked := a.installHook(n)
 	defer release()
@@ -207,6 +208,11 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	cmd := exec.Command(a.cli, o.cliArgs("{\"useG1Credits\":false}")...)
 	cmd.Env = append(a.env(n), "NEON_JOB_KEY="+a.job.Key, "NEON_AGY_RUN="+dir, "NEON_AGY_EXE="+a.self, "NEON_AGY_SLOT="+strconv.Itoa(n))
 	cmd.Dir = a.cwd
+	if a.nightGate != nil {
+		if err := a.nightGate(); err != nil {
+			return Outcome{Err: err}
+		}
+	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return Outcome{Err: err}

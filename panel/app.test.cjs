@@ -1573,3 +1573,187 @@ test('plugin queue confirms a successful add even if the refresh is interrupted'
   assert.equal(sent.filter((msg) => msg.params?.arguments?.action === 'add').length, 1);
   assert.equal($('queueCheck').disabled, false);
 });
+
+
+const cockpitFixture = () => ({
+  Version:'6.0.0', StudioRoot:'C:\\örnek', Prefs:{Recent:['C:\\örnek','C:\\api'],Refresh:0},
+  Studio:{Tasks:[{ID:'t1',Task:'Ara',Phase:'sırada'},{ID:'t2',Task:'Kaydet',Phase:'sırada'},{ID:'t3',Task:'Örnek',Phase:'taslak'},{ID:'t4',Task:'Güzel',Phase:'tamamlandı'}]},
+  Sessions:[
+    {Key:'123456',Project:'C:\\örnek',Model:'Neon',Kind:'terminal',Slot:1,Phase:'working',Started:Date.now()-60000},
+    {Key:'999999',Project:'C:\\api',Model:'<img>',Kind:'terminal',Slot:2,Phase:'waiting',Started:Date.now()-20000},
+  ],
+});
+test('Cockpit filters sessions by exact project, preserves attention and never reads a diff implicitly', async t=>{
+ const {click,get,calls,state,win}=await panel(t,{state:cockpitFixture()});
+ await click('[data-cmd="center"]');
+ assert.equal(get('#controlView').querySelectorAll('.controlRow').length,2);
+ assert.equal(get('#controlView img'),null);
+ await click('[data-cmd="controlFilter"][data-index="1"]');
+ assert.equal(get('#controlView').querySelectorAll('.controlRow').length,1);
+ state.Sessions[1].Phase='working';win.dispatchEvent(new win.Event('focus'));await turn();
+ assert.match(get('#controlView').textContent,/Çalışıyor/);
+ assert.equal(calls.filter(r=>r.Action==='refresh').length,1);
+ assert.ok(!calls.some(r=>r.Action==='liveDiff'));
+});
+test('Live code metadata is local, files are opt in, rendered as text and canceled on dialog replacement',async t=>{
+ const {click,get,calls,state,win}=await panel(t,{state:cockpitFixture(),onPost:r=>r.Action==='liveDiff'?{Files:[{Path:'örnek.txt',Added:2,Removed:1}],Hidden:1,Patch:r.Text?'+<img src="test">':''}:undefined});
+ await click('[data-cmd="changes"]');
+ assert.equal(calls.at(-1).Text,'');
+ assert.ok(get('#dialog').textContent.includes('örnek.txt'));
+ await click('[data-cmd="selectFile"]');
+ assert.equal(calls.at(-1).Text,'örnek.txt');
+ assert.match(get('#dialog .diffView').textContent,/<img/);
+ assert.equal(get('#dialog img'),null);
+ state.StudioRoot='C:\\api';win.dispatchEvent(new win.Event('focus'));await turn();
+ assert.equal(get('#dialog .diffView'),null);
+});
+test('Usage history bins observed points across dates, distinguishes no data and zero; never refreshes Google',async t=>{
+ const stamp=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+ const data=[{Date:stamp(new Date()),Slot:1,Gemini:4.5,Other:0},{Date:stamp(new Date()),Slot:2,Gemini:null,Other:2}];
+ const {get,click,calls}=await panel(t,{state:cockpitFixture(),onPost:r=>r.Action==='usageHistory'?data:undefined});
+ await click('[data-cmd="usage"]');
+ assert.match(get('#usageChart').textContent,/4,5/);
+ assert.equal(get('#usageChart').querySelectorAll('.barGroup').length,7);
+ await click('[data-cmd="chartRange"][data-range="week"]');
+ assert.equal(get('#usageChart').querySelectorAll('.barGroup').length,6);
+ await click('[data-cmd="chartRange"][data-range="month"]');
+ assert.equal(get('#usageChart').querySelectorAll('.barGroup').length,3);
+ await click('[data-cmd="chartModel"][data-index="1"]');
+ assert.match(get('#usageChart').textContent,/0 puan/);
+ assert.equal(calls.filter(r=>r.Action==='usageHistory').length,1);
+ assert.equal(calls.filter(r=>r.Action==='refresh').length,1);
+});
+test('Kanban supports keyboard reorder, internal drag/drop and no fabricated completed state',async t=>{
+ const {win,click,get,calls}=await panel(t,{state:cockpitFixture()});
+ await click('[data-cmd="boardMode"]');
+ assert.equal(get('#taskBoard').querySelectorAll('[draggable="true"]').length,3);
+ assert.equal(get('#taskBoard [data-task="t4"]').draggable,false);
+ await click('[data-cmd="boardMove"][data-id="t1"][data-step="down"]');
+ assert.equal(calls.at(-1).Action,'boardDrop');assert.equal(calls.at(-1).Name,'');
+ const drag=(el,event)=>el.dispatchEvent(new win.Event(event,{bubbles:true,cancelable:true}));
+ drag(get('[data-task="t2"]'),'dragstart');drag(get('[data-task="t1"]'),'drop');
+ await turn();
+ assert.equal(calls.at(-1).ID,'t2'); assert.equal(calls.at(-1).Name,'t1');
+ drag(get('[data-task="t4"]'),'dragstart');drag(get('[data-task="t2"]'),'drop');
+ await turn();assert.equal(calls.filter(r=>r.Action==='boardDrop').length,2);
+ await click('[data-cmd="boardMove"][data-id="t3"][data-step="switch"]');
+ assert.equal(calls.filter(r=>r.Action==='boardDrop').length,2);
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Text,'sırada');assert.equal(calls.at(-1).Kind,'taslak');
+});
+test('Terminal groups use selected root, preserve literal Unicode and never supply a shell command',async t=>{
+ const {get,click,calls}=await panel(t,{state:cockpitFixture(),onPost:r=>r.Action==='terminalGroups'?[{Name:'Sabah',Entries:[{Label:'İstemci',Dir:'arayüz'}]}]:undefined});
+ await click('[data-cmd="groups"]');
+ assert.match(get('#dialog').textContent,/İstemci/);
+ await click('[data-cmd="groupStart"]');
+ assert.equal(calls.at(-1).Action,'groupStart');
+ assert.equal(calls.at(-1).Root,'C:\\örnek');
+ assert.equal(calls.at(-1).Name,'Sabah');
+ assert.equal(calls.at(-1).Text,undefined);
+ await click('[data-cmd="groups"]');
+ get('#groupTitle').value='Yeni';
+ get('[data-group-dir]').value='arayüz';
+ await click('[data-cmd="groupSave"]');
+ assert.ok(calls.find(r=>r.Action==='groupSave'&&r.Name==='Yeni'&&JSON.parse(r.Text)[0].Dir==='arayüz'));
+});
+test('Voice shortcut requires click, mirrors editable text without auto-submitting and supports explicit options',async t=>{
+ const {get,click,calls,win}=await panel(t,{state:cockpitFixture()});
+ assert.ok(!calls.some(r=>r.Action==='dictate'));
+ await click('[data-cmd="voiceTask"]');
+ assert.equal(calls.at(-1).Action,'dictate');
+ const input=get('#workText');
+ input.value='Üç uzmanla ayrı dalda testleri yenile';
+ input.dispatchEvent(new win.Event('input',{bubbles:true}));
+ assert.match(get('#voicePreview').textContent,/testleri yenile/);
+ assert.ok(!calls.some(r=>r.Action==='studioAdd'));
+ await click('[data-cmd="voiceOptions"]');
+ assert.equal(get('#workAgents').value,'3');assert.equal(get('#workBranch').checked,true);
+ assert.equal(input.value,'testleri yenile');
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Action,'studioAdd');
+ assert.equal(calls.at(-1).Text,'testleri yenile');
+ assert.equal(calls.at(-1).Branch,true);
+ assert.ok(!calls.some(r=>r.Action==='studioRun'));
+});
+test('Quota policy, verified forecast and priority queue are explicitly controlled',async t=>{
+ const state=cockpitFixture();
+ state.Routes=[{policy:'balanced',next:1,order:[1,2],priority:true,slots:[
+ {state:'eligible',load:1,reserve_pct:20,forecast:{minutes:25,samples:4,window:'5h',measured_at:Date.now()}},
+ {state:'eligible',load:1},{state:'unbound',load:0}],waiting:[{position:1,kind:'terminal',ready_at:Date.now()+5000}]}];
+ const {get,click,calls}=await panel(t,{state});
+ await click('[data-cmd="route"]');
+ assert.match(get('#dialog').textContent,/25 dk/);
+ assert.match(get('#dialog').textContent,/1\. Terminal/);
+ await click('[data-cmd="reserveOpen"][data-slot="1"]');
+ get('#quotaPercent').value='31';
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Action,'quotaReserve');
+ assert.equal(calls.at(-1).Slot,1);assert.equal(calls.at(-1).Seconds,31);
+ await click('[data-cmd="route"]');
+ await click('[data-cmd="quotaPriority"]');
+ assert.equal(calls.at(-1).Action,'quotaPriority');
+ assert.equal(calls.at(-1).Value,false);
+});
+test('Recovery, night mode and update actions require confirmation and decline invalid budgets',async t=>{
+ const {get,click,calls}=await panel(t,{state:{...cockpitFixture(),Release:{Newer:true,Version:'6.1.0',Asset:'demo.zip'}}});
+ await click('[data-cmd="night"]');
+ get('#nightBudget').value='201';await click('#dialog [data-cmd="confirm"]');
+ assert.ok(!calls.some(r=>r.Action==='nightStart'));
+ get('#nightBudget').value='17';await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Action,'nightStart'); assert.equal(calls.at(-1).Seconds,17);
+ await click('[data-cmd="resumeAll"]');assert.ok(!calls.some(r=>r.Action==='resumeAll'));
+ await click('#dialog [data-cmd="confirm"]');assert.equal(calls.at(-1).Action,'resumeAll');
+ await click('[data-cmd="installLatest"]');assert.ok(!calls.some(r=>r.Action==='installLatest'));
+ await click('#dialog [data-cmd="confirm"]');assert.equal(calls.at(-1).Action,'installLatest');
+});
+
+test('Drafts keep full text and require explicit confirmation to enter the live queue',async t=>{
+ const {get,click,calls,win}=await panel(t,{state:cockpitFixture()});
+ await click('[data-cmd="studioNew"]');
+ get('#workText').value='Öneri';
+ await click('#asDraft');
+ assert.match(get('#dialog [data-cmd="confirm"]').textContent,/Tasla/);
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Action,'saveDraft');
+ await click('[data-cmd="studioEdit"][data-id="t3"]');
+ assert.equal(get('#workText').value,'Örnek');
+ get('#workText').value='İncelendi';
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Action,'studioEdit');
+ await click('[data-cmd="boardMove"][data-id="t3"]');
+ assert.equal(get('#dialog').open,true);
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.at(-1).Expected,'Örnek');
+ assert.ok(!calls.some(r=>r.Action==='studioRun'||r.Action==='studioAdd'));
+});
+
+test('Disk age preview never applies without confirmation, stale preview is invalidated, retention is opt-in',async t=>{
+ const {get,click,calls,win}=await panel(t,{onPost:r=> {
+    if(r.Action==='retentionDays') return 0;
+    if(r.Action==='diskReport')return {Days:r.Seconds,Count:2,Protected:1,Bytes:2048};
+ }});
+ await click('[data-cmd="disk"]');
+ assert.equal(get('#diskAge').value,'14');
+ assert.equal(get('#diskAuto').checked,false);
+ assert.match(get('#diskInfo').textContent,/2/);
+ assert.equal(calls.at(-1).Value,false);
+ get('#diskAge').value='20';
+ get('#diskAge').dispatchEvent(new win.Event('input',{bubbles:true}));
+ assert.equal(get('[data-cmd="diskApply"]').disabled,true);
+ await click('[data-cmd="diskPreview"]');
+ assert.equal(calls.at(-1).Seconds,20);
+ await click('[data-cmd="diskApply"]');
+ assert.ok(!calls.some(r=>r.Action==='diskReport'&&r.Value));
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.find(r=>r.Action==='diskReport'&&r.Value).Seconds,20);
+ await click('[data-cmd="disk"]');
+ await click('#diskAuto');
+ get('#diskAge').value='366';
+ await click('[data-cmd="diskSave"]');
+ assert.ok(!calls.some(r=>r.Action==='setRetention'));
+ get('#diskAge').value='30';
+ await click('[data-cmd="diskSave"]');
+ assert.ok(!calls.some(r=>r.Action==='setRetention'));
+ await click('#dialog [data-cmd="confirm"]');
+ assert.equal(calls.find(r=>r.Action==='setRetention').Seconds,30);
+});

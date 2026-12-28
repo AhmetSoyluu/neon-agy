@@ -299,7 +299,7 @@ class Neon42Tests(unittest.TestCase):
         self.assertEqual(calls[1][1]["agents"], 3)
 
     def test_queue_add_with_branch_and_version(self):
-        self.assertEqual(server.VERSION, "5.0.0")
+        self.assertEqual(server.VERSION, "6.0.0")
         app = server.Neon()
         calls = []
         def fake_run(argv, cwd, timeout, payload=None):

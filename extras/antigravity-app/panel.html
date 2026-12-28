@@ -816,7 +816,7 @@ input[type=checkbox] { accent-color: var(--mint) }
     }
     try {
       const state = await rpc("ui/initialize", {
-        protocolVersion: "2026-01-26", appInfo: {name: "Neon", version: "5.0.0"},
+        protocolVersion: "2026-01-26", appInfo: {name: "Neon", version: "6.0.0"},
         appCapabilities: {availableDisplayModes: ["inline", "fullscreen", "pip"]}
       }, 15000);
       hostContext(state?.hostContext);
