@@ -70,3 +70,44 @@ func TestTerminalPermissionQuotaHandoff(t *testing.T) {
 		t.Fatal(err, slots)
 	}
 }
+
+func TestPendingConversationKeepsExplicitSafetyFlags(t *testing.T) {
+	for i, cmd := range [][]string{
+		{"--onayli", "--sandbox", "--mode", "plan", "--tekrar-yok", "--bekleme", "-i", "example"},
+		{"--onayli", "--tekrar-yok", "--bekleme", "-i", "new turn"},
+	} {
+		a := testApp(t)
+		mustApply(t, a.permissionCommand([]string{"atla"}))
+		a.cfg.Manual = true
+		o, e := options(cmd)
+		mustApply(t, e)
+		a.applyTerminalPermissions(&o)
+		a.cfg.Active = 1
+		e = a.execute(o, func(n int, current Options) Outcome {
+			r := Outcome{ID: testID, Input: true, Quota: true}
+			if i == 1 {
+				r.Mode = "plan"
+				r.Sandbox = true
+			}
+			return r
+		}, available)
+		if e == nil {
+			t.Fatal("expected a manual-mode stop")
+		}
+		for _, selector := range []string{"", testID, testID[:8]} {
+			next := Options{Continue: true, selector: selector}
+			a.applyTerminalPermissions(&next)
+			mustApply(t, a.restore(&next))
+			args := next.cliArgs(liveSettings())
+			if !next.Pending || next.ID != testID || slices.Contains(args, skipPermissionFlag) || !slices.Contains(args, "--sandbox") || !next.noRetry || !slices.Contains(args, "plan") {
+				t.Fatalf("lost safeguards on continue: %v", args)
+			}
+		}
+		// A per-conversation override must not silently alter the default.
+		fresh := Options{}
+		a.applyTerminalPermissions(&fresh)
+		if !slices.Contains(fresh.cliArgs(liveSettings()), skipPermissionFlag) {
+			t.Fatal("new terminal inherited restrictions")
+		}
+	}
+}

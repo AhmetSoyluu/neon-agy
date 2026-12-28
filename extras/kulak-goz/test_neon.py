@@ -58,6 +58,19 @@ class NeonMediaTests(unittest.TestCase):
         result = json.loads(text)
         self.assertEqual((result["hesap"], result["yanit"], result["okundu"]), (3, "mavi", True))
 
+    def test_reports_selected_model_after_account_change(self):
+        ready = [{"ad": "model", "durum": "tamam", "zorunlu": False,
+                  "ayrinti": "gemini-next-high", "cozum": ""}]
+        with patch.object(kg, "kontrol_raporu", return_value=ready):
+            code, out, _ = self.call("kontrol", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["ozet"]["model"], "gemini-next-high")
+        answer = {"Read": True, "Slot": 3, "Model": "gemini-next-medium", "Response": "mavi"}
+        with patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "sure": 3}), \
+                patch.object(kg, "neon_iste", return_value=answer):
+            result = kg.tek_cagri("neon.exe", "auto", "soru", self.root, self.clip.name, 20)
+        self.assertEqual((result["hesap"], result["model"]), (3, "gemini-next-medium"))
+
     def test_missing_read_does_not_return_an_answer(self):
         with patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "sure": 4}), \
                 patch.object(kg, "neon_iste", return_value={"Read": False, "Response": "invented"}):
@@ -71,13 +84,14 @@ class NeonMediaTests(unittest.TestCase):
         plan = {"klasor": str(self.root), "imza": {"test": 123}, "kaynak": str(self.clip),
                 "sure": 60, "dilimler": slices, "tur": "video", "saatli": False}
         answer = json.dumps({"findings": [], "summary": "tamam"})
-        good = {"Read": True, "Response": answer, "Slot": 1}
+        good = {"Read": True, "Response": answer, "Slot": 1, "Model": "gemini-original"}
+        alternate = {**good, "Model": "gemini-next", "Slot": 3}
         empty = {"Read": False, "Exhausted": True, "Error": "kota"}
         args = ("izle", self.clip, "--gonder", "--soru", "Ne gördün?")
         with patch.object(kg, "hazirla", return_value=plan), \
                 patch.object(kg, "neon_gerekli", return_value="neon.exe"), \
                 patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "sure": 20}), \
-                patch.object(kg, "neon_iste", side_effect=[good, empty, good, good, good]) as worker:
+                patch.object(kg, "neon_iste", side_effect=[good, empty, alternate, alternate, alternate]) as worker:
             self.assertEqual(self.call(*args)[0], 2)
             report = next(self.root.glob("*/bulgular.json"))
             def statuses():
@@ -87,6 +101,10 @@ class NeonMediaTests(unittest.TestCase):
             self.assertEqual(self.call(*args)[0], 0)
             self.assertEqual([s["onbellek"] for s in statuses()], [True, False, False])
             self.assertEqual(worker.call_count, 4)
+            self.assertEqual([s["model"] for s in statuses()], ["gemini-original", "gemini-next", "gemini-next"])
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["modeller"],
+                             ["gemini-next", "gemini-original"])
+            self.assertIn("gemini-next, gemini-original", report.with_suffix(".md").read_text(encoding="utf-8"))
             result = report.parent / "cevap-01.json"
             content = json.loads(result.read_text(encoding="utf-8"))
             content["okundu"] = False
@@ -94,6 +112,7 @@ class NeonMediaTests(unittest.TestCase):
             self.assertEqual(self.call(*args)[0], 0)
             self.assertEqual(worker.call_count, 5)
             self.assertEqual([s["onbellek"] for s in statuses()], [False, True, True])
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["model"], "gemini-next")
             code, message, _ = self.call(*args)
             self.assertEqual(code, 0)
             self.assertIn("0 yeni inceleme · 3 önbellekten", message)

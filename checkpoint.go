@@ -22,6 +22,24 @@ func gitCall(dir string, input []byte, args ...string) ([]byte, error) {
 	return gitIndex(dir, "", input, args...)
 }
 func gitIndex(dir, index string, input []byte, args ...string) ([]byte, error) {
+	return gitOutput(dir, index, input, 0, args...)
+}
+
+type gitBuffer struct {
+	data     bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *gitBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 && len(p) > b.limit-b.data.Len() {
+		b.overflow = true
+		return 0, errors.New("Git çıktı sınırı aşıldı")
+	}
+	return b.data.Write(p)
+}
+
+func gitOutput(dir, index string, input []byte, limit int, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(lifetime, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "-c", "user.name=Neon", "-c", "user.email=neon@localhost", "-c", "commit.gpgsign=false"}, args...)...)
@@ -34,7 +52,13 @@ func gitIndex(dir, index string, input []byte, args ...string) ([]byte, error) {
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}
-	b, e := cmd.Output()
+	out := gitBuffer{limit: limit}
+	cmd.Stdout = &out
+	e := cmd.Run()
+	if out.overflow {
+		return nil, errors.New("Git çıktı sınırı aşıldı")
+	}
+	b := out.data.Bytes()
 	if e != nil {
 		detail := strings.TrimSpace(stderr.String())
 		return nil, fmt.Errorf("git %s: %w %q", args[0], e, detail[:min(500, len(detail))])
@@ -64,35 +88,45 @@ func runID() string {
 // git stash create does not move HEAD, change the working tree, stage
 // files or push anything. An ordinary clean tree needs just its HEAD.
 func (a *App) checkpoint() (string, string, error) {
+	id, base, _, err := a.taskSnapshot(false)
+	return id, base, err
+}
+
+// A branch starts from the committed tree only. The ordinary queue also
+// snapshots tracked edits but keeps the original HEAD as a separate guard.
+func (a *App) taskSnapshot(branch bool) (string, string, string, error) {
 	unlock, err := a.guard(checkpointGuard)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defer unlock()
-	base, err := gitText(a.project, "rev-parse", "--verify", "HEAD")
+	head, err := gitText(a.project, "rev-parse", "--verify", "HEAD")
 	if err != nil {
-		return "", "", errors.New("checkpoint için en az bir Git commit'i gerekiyor")
+		return "", "", "", errors.New("checkpoint için en az bir Git commit'i gerekiyor")
 	}
-	dirty, err := gitText(a.project, "stash", "create", "Neon checkpoint")
-	if err != nil {
-		return "", "", err
-	}
-	if dirty != "" {
-		base = dirty
+	base := head
+	if !branch {
+		dirty, e := gitText(a.project, "stash", "create", "Neon checkpoint")
+		if e != nil {
+			return "", "", "", e
+		}
+		if dirty != "" {
+			base = dirty
+		}
 	}
 	prev, err := gitText(a.project, "for-each-ref", "--sort=-refname", "--count=1", "--format=%(refname)", checkpointPrefix)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if prev != "" {
 		old, _ := gitText(a.project, "rev-parse", prev)
 		if old == base {
-			return strings.TrimPrefix(prev, checkpointPrefix), base, nil
+			return strings.TrimPrefix(prev, checkpointPrefix), base, head, nil
 		}
 	}
 	id := runID()
 	_, err = gitText(a.project, "update-ref", checkpointPrefix+id, base, "")
-	return id, base, err
+	return id, base, head, err
 }
 
 func (a *App) checkpointCommand(args []string) error {

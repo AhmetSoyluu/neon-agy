@@ -295,3 +295,37 @@ func TestResolveCatalogModel(t *testing.T) {
 		t.Fatalf("empty catalog auto = (%q, %v)", got, ok)
 	}
 }
+
+func TestMediaRequestFollowsSelectedAccount(t *testing.T) {
+	catalogs := []string{"gemini-4-neon-high", "gemini-4.5-pro-high", "gemini-4-neon-medium"}
+	for _, choice := range []string{defaultMediaModel, "auto", "gemini-pinned-low"} {
+		t.Run(choice, func(t *testing.T) {
+			req := mediaRequest{Model: choice, File: "girdi.mp4", Prompt: "same input", Seconds: 40}
+			var queries []int
+			resolve := func(n int, model string) (string, bool) {
+				queries = append(queries, n)
+				if model != choice {
+					t.Fatalf("reused the previous selection %q", model)
+				}
+				return resolveCatalogModel(catalogs[n-1], model)
+			}
+			for i, listed := range catalogs {
+				got := req.forAccount(i+1, resolve)
+				want := req
+				if choice != "gemini-pinned-low" {
+					want.Model = listed
+				}
+				if got != want || req.Model != choice {
+					t.Fatalf("account %d got %+v, expected %+v", i+1, got, want)
+				}
+			}
+			if choice == "gemini-pinned-low" && len(queries) != 0 || choice != "gemini-pinned-low" && !slices.Equal(queries, []int{1, 2, 3}) {
+				t.Fatal(queries)
+			}
+		})
+	}
+	noCatalog := func(int, string) (string, bool) { return resolveCatalogModel("", "auto") }
+	if got := (mediaRequest{Model: "auto"}).forAccount(1, noCatalog); got.Model != defaultMediaModel {
+		t.Fatal(got.Model)
+	}
+}

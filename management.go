@@ -90,12 +90,23 @@ func (a *App) preferences() Preferences {
 	if len(prefs.Recent) > maxRecentProjects {
 		prefs.Recent = prefs.Recent[:maxRecentProjects]
 	}
+	// Older panels may have saved the same local project under two Windows
+	// spellings. Preserve ordering and pins, and never consult remote shares.
+	recent := prefs.Recent[:0]
+	for _, p := range prefs.Recent {
+		p = longPathSpelling(p)
+		if filepath.IsAbs(p) && len(filepath.VolumeName(p)) == 2 &&
+			!slices.ContainsFunc(recent, func(r string) bool { return strings.EqualFold(r, p) }) {
+			recent = append(recent, p)
+		}
+	}
+	prefs.Recent = recent
 	var pinned []string
 	for _, p := range prefs.Pinned {
-		inRecent := slices.ContainsFunc(prefs.Recent, func(r string) bool { return strings.EqualFold(r, p) })
-		dup := slices.ContainsFunc(pinned, func(x string) bool { return strings.EqualFold(x, p) })
-		if inRecent && !dup && len(pinned) < maxRecentProjects {
-			pinned = append(pinned, p)
+		p = longPathSpelling(p)
+		i := slices.IndexFunc(recent, func(r string) bool { return strings.EqualFold(r, p) })
+		if i >= 0 && !slices.Contains(pinned, recent[i]) {
+			pinned = append(pinned, recent[i])
 		}
 	}
 	prefs.Pinned = pinned
@@ -122,9 +133,9 @@ func (a *App) chooseProject(path string) error {
 	if err != nil || !f.IsDir() {
 		return errors.New("bu klasöre ulaşılamadı. Başka bir klasör seçin")
 	}
-	path = filepath.Clean(path)
+	path = longPathSpelling(path)
 	p := a.preferences()
-	rest := slices.DeleteFunc(slices.Clone(p.Recent), func(s string) bool { return strings.EqualFold(path, s) })
+	rest := slices.DeleteFunc(slices.Clone(p.Recent), func(s string) bool { return sameLocalPath(path, s) })
 	for len(rest) >= maxRecentProjects {
 		drop := -1
 		for i := len(rest) - 1; i >= 0; i-- {
@@ -178,6 +189,7 @@ type PanelState struct {
 	Events                         []Activity
 	Sessions                       []LiveSession
 	Empty                          [slots][2]int64
+	Routes                         [2]routePlan
 	HubError                       bool
 	Backups                        []RecoveryInfo
 }
@@ -203,12 +215,14 @@ func (a *App) state() PanelState {
 				t.Specialists[j].Error = short(t.Specialists[j].Error, 240)
 			}
 			t.Owner = ""
+			t.Review = nil
+			t.ScreenChecks = nil
 		}
 	}
 	s.Tray = trayResponding()
 	s.Editing = a.editing()
 	var hubErr error
-	s.Sessions, s.Empty, hubErr = a.liveView()
+	s.Sessions, s.Empty, hubErr = a.schedulerView(&s.Routes, s.Prefs)
 	for i := range s.Sessions {
 		s.Sessions[i].Scope = nil
 	}
@@ -276,7 +290,26 @@ func (a *App) liveAccount(n int) PanelAccount {
 	return item
 }
 func (a *App) snapshot() (Snapshot, error) {
+	snap, err := a.snapshotUsage()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	// Collect state after releasing our own shared handle. Otherwise
+	// each refresh makes the panel report a phantom active terminal.
+	snap.State = a.state()
+	return snap, nil
+}
+
+func (a *App) snapshotUsage() (Snapshot, error) {
 	var snap Snapshot
+	release, err := a.sessionLock()
+	if err != nil {
+		return snap, err
+	}
+	defer release()
+	if err = a.load(); err != nil {
+		return snap, err
+	}
 	var wg sync.WaitGroup
 	for n := 1; n <= slots; n++ {
 		wg.Go(func() { snap.Cards[n-1] = a.liveAccount(n) })
@@ -299,7 +332,6 @@ func (a *App) snapshot() (Snapshot, error) {
 			a.recordQuota(snap.Cards[i].Slot, "claude", snap.Cards[i].Other)
 		}
 	}
-	snap.State = a.state()
 	return snap, nil
 }
 
@@ -307,7 +339,8 @@ type Request struct {
 	Action, Text, Root, Kind, ID                string
 	ModelTier, CheckProfile, Name               string
 	Slot, Seconds, Agents                       int
-	DefaultAgents                               *int
+	BackupTime                                  int64
+	DefaultAgents, CallLimit                    *int
 	Value                                       bool
 	NoBalance, Muted, NoBackup, PreferQuota     *bool
 	NoMemory, Blocked                           *bool

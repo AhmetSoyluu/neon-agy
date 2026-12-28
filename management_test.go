@@ -171,7 +171,7 @@ func TestPanelRecentAndPreferences(t *testing.T) {
 		dir := filepath.Join(a.root, fmt.Sprintf("Çalışma & test (%d)", i))
 		mustApply(t, os.MkdirAll(dir, 0700))
 		mustApply(t, a.chooseProject(dir))
-		dirs = append(dirs, dir)
+		dirs = append(dirs, canonical(dir))
 	}
 	// Pin dirs[2] (oldest surviving entry among 12) and verify newer dirs do not evict it.
 	p := a.preferences()
@@ -184,7 +184,7 @@ func TestPanelRecentAndPreferences(t *testing.T) {
 		dir := filepath.Join(a.root, fmt.Sprintf("Çalışma & test (%d)", i))
 		mustApply(t, os.MkdirAll(dir, 0700))
 		mustApply(t, a.chooseProject(dir))
-		dirs = append(dirs, dir)
+		dirs = append(dirs, canonical(dir))
 	}
 	mustApply(t, a.chooseProject(dirs[10]))
 	p = a.preferences()

@@ -28,6 +28,7 @@ type mediaRequest struct {
 }
 
 type mediaReply struct {
+	Model     string `json:"Model,omitempty"`
 	Slot      int
 	Read      bool
 	Windows   []readWindow
@@ -85,6 +86,16 @@ func (a *App) resolveMediaModel(slot int, requested string) (string, bool) {
 	return resolveCatalogModel(string(out), requested)
 }
 
+// Pick only after the pool has verified the actual slot. Each retry starts
+// from the original request, even when two accounts list different models.
+// A specific model other than the built-in default remains pinned.
+func (r mediaRequest) forAccount(n int, resolve func(int, string) (string, bool)) mediaRequest {
+	if r.Model == "auto" || r.Model == defaultMediaModel {
+		r.Model, _ = resolve(n, r.Model)
+	}
+	return r
+}
+
 func mediaWorker(args []string) error {
 	self, err := os.Executable()
 	if err != nil || !strings.EqualFold(os.Getenv("NEON_KG_EXE"), self) || len(args) != 1 {
@@ -103,15 +114,11 @@ func mediaWorker(args []string) error {
 	if err != nil {
 		return err
 	}
-	if args[0] == "kontrol" {
-		if err = a.load(); err != nil {
-			return err
-		}
-		return a.mediaStatus(req.Model)
-	}
-	if args[0] != "oku" {
+	if args[0] != "kontrol" && args[0] != "oku" {
 		return errors.New("bilinmeyen medya komutu")
 	}
+	// The plugin checks identity, quota and available models using the same
+	// profiles that media analysis uses. Keep edits out until the last probe.
 	unlock, err := a.sessionLock()
 	if err != nil {
 		return err
@@ -120,18 +127,8 @@ func mediaWorker(args []string) error {
 	if err = a.load(); err != nil {
 		return err
 	}
-	if req.Model == "auto" {
-		slot := a.cfg.Active
-		if slot < 1 || slot > slots || a.cfg.IDs[slot-1] == "" {
-			slot = 0
-			for i, id := range a.cfg.IDs {
-				if id != "" {
-					slot = i + 1
-					break
-				}
-			}
-		}
-		req.Model, _ = a.resolveMediaModel(slot, "auto")
+	if args[0] == "kontrol" {
+		return a.mediaStatus(req.Model)
 	}
 	dir, err := req.stage()
 	if err != nil {
@@ -142,7 +139,13 @@ func mediaWorker(args []string) error {
 	defer stop()
 	_ = ensureTray()
 	reply, err := a.mediaPool(req.Model, a.inspect, func(n int) (mediaReply, Outcome) {
-		return a.analyzeMedia(n, dir, req)
+		current := req.forAccount(n, a.resolveMediaModel)
+		if current.Model != req.Model {
+			a.progress("working", current.Model)
+		}
+		reply, result := a.analyzeMedia(n, dir, current)
+		reply.Model = current.Model
+		return reply, result
 	})
 	if err != nil {
 		reply.Error = err.Error()
@@ -237,7 +240,7 @@ func (a *App) mediaPool(model string, inspect func(int, string) Account, run fun
 		a.progress("working", model)
 		reply, result := run(n)
 		if result.Err != nil {
-			return mediaReply{Slot: n}, result.Err
+			return mediaReply{Slot: n, Model: reply.Model}, result.Err
 		}
 		if result.Quota {
 			quotaSeen = true
@@ -246,7 +249,7 @@ func (a *App) mediaPool(model string, inspect func(int, string) Account, run fun
 			continue
 		}
 		if !result.Finished || !reply.Read || strings.TrimSpace(reply.Response) == "" {
-			return mediaReply{Slot: n}, errors.New("modelin seçilen dosyayı okuduğu doğrulanamadı, yanıt kullanılmadı")
+			return mediaReply{Slot: n, Model: reply.Model}, errors.New("modelin seçilen dosyayı okuduğu doğrulanamadı, yanıt kullanılmadı")
 		}
 		reply.Slot = n
 		return reply, nil

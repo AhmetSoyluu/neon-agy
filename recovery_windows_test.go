@@ -108,3 +108,40 @@ func TestRecoveryBoundAndOptOut(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestArchiveRetentionProtectsOpenConversations(t *testing.T) {
+	a := testApp(t)
+	var leases [keepArchives + 1]conversationLease
+	defer func() {
+		for i := range leases {
+			leases[i].close()
+		}
+	}()
+	for i := range leases {
+		id := randomConversation()
+		writeDummyConversation(t, a, id)
+		mustApply(t, leases[i].claim(id))
+		mustApply(t, a.backup(Bookmark{ID: id, Pending: true}, false))
+	}
+	fresh := randomConversation()
+	writeDummyConversation(t, a, fresh)
+	mustApply(t, a.backup(Bookmark{ID: fresh}, false))
+	if _, _, err := a.readBackup(fresh, true); err != nil {
+		t.Fatal("newest backup was discarded", err)
+	}
+	for i := range leases {
+		if _, _, err := a.readBackup(leases[i].id, true); err != nil {
+			t.Fatalf("active conversation %d lost its archive: %v", i, err)
+		}
+	}
+	for i := range leases {
+		leases[i].close()
+	}
+	mustApply(t, a.backup(Bookmark{ID: fresh}, false))
+	if all := a.recoveryList(); len(all) != keepArchives {
+		t.Fatalf("retention after release: %d", len(all))
+	}
+	if _, _, err := a.readBackup(fresh, true); err != nil {
+		t.Fatal("published archive was evicted", err)
+	}
+}

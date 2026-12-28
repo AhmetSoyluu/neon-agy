@@ -49,6 +49,10 @@ type conversationLease struct {
 	handle windows.Handle
 }
 
+func conversationName(id string) *uint16 {
+	return winText(`Local\Neon.Agy.Conversation.` + strings.ToLower(id))
+}
+
 func (l *conversationLease) close() {
 	if l.handle != 0 {
 		windows.CloseHandle(l.handle)
@@ -63,7 +67,7 @@ func (l *conversationLease) claim(id string) error {
 	if !conversationID.MatchString(id) {
 		return errors.New("geçersiz konuşma kimliği")
 	}
-	h, err := windows.CreateMutex(nil, false, winText(`Local\Neon.Agy.Conversation.`+strings.ToLower(id)))
+	h, err := windows.CreateMutex(nil, false, conversationName(id))
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		windows.CloseHandle(h)
 		return errors.New("bu konuşma başka bir terminalde açık. Yeni bir konuşma için neon yazın")

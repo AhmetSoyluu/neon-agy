@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,13 +20,13 @@ import (
 // Console relays a single real keyboard to whichever local agy process owns
 // the foreground turn. Its stdin reader is never duplicated during failover.
 type Console struct {
-	mu        sync.Mutex
-	target    *os.File
-	interrupt chan struct{}
-	raw       *term.State
-	outMode   uint32
-	lastKey   time.Time
-	eof       bool
+	mu          sync.Mutex
+	target      *os.File
+	raw         *term.State
+	outMode     uint32
+	lastKey     time.Time
+	firstSubmit int64
+	eof         bool
 }
 
 func terminalSize() windows.Coord {
@@ -36,8 +37,25 @@ func terminalSize() windows.Coord {
 	return windows.Coord{X: int16(w), Y: int16(h)}
 }
 
-func startConsole() (*Console, error) {
-	c := &Console{interrupt: make(chan struct{}, 1)}
+// Ctrl+C goes to agy when a child is attached. During a handoff there
+// may be no child, so cancel the outstanding status command and wake all
+// waits without terminating other Neon terminals or changing lifetime.
+func (a *App) runTerminal(o Options) error {
+	ctx, stop := context.WithCancel(lifetime)
+	defer stop()
+	c, err := startConsole(stop)
+	if err != nil {
+		return err
+	}
+	defer c.restore()
+	session := *a
+	session.probeCtx = ctx
+	o.interrupt = ctx.Done()
+	return session.execute(o, func(n int, o Options) Outcome { return session.interactive(c, n, o) }, session.inspect)
+}
+
+func startConsole(interrupt context.CancelFunc) (*Console, error) {
+	c := &Console{}
 	in, out := int(os.Stdin.Fd()), windows.Handle(os.Stdout.Fd())
 	if !term.IsTerminal(in) || windows.GetConsoleMode(out, &c.outMode) != nil {
 		return nil, errors.New("etkileşimli mod için Windows Terminal açın veya neon -p \"isteğiniz\" kullanın")
@@ -57,13 +75,13 @@ func startConsole() (*Console, error) {
 			n, err := os.Stdin.Read(buf)
 			c.mu.Lock()
 			if n > 0 && c.target == nil && slices.Contains(buf[:n], byte(3)) {
-				select {
-				case c.interrupt <- struct{}{}:
-				default:
-				}
+				interrupt()
 			}
 			if n > 0 && c.target != nil {
 				c.lastKey = time.Now()
+				if c.firstSubmit == 0 && (slices.Contains(buf[:n], byte('\r')) || slices.Contains(buf[:n], byte('\n'))) {
+					c.firstSubmit = c.lastKey.UnixNano()
+				}
 				_, _ = c.target.Write(buf[:n])
 			}
 			if err != nil {
@@ -90,15 +108,32 @@ func (c *Console) attach(f *os.File) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.target = f
+	c.firstSubmit = 0
 	if c.eof && f != nil {
 		_ = f.Close()
 	}
+}
+
+// A timestamp is sufficient for a very fast turn between two status
+// samples. Never store terminal input or treat an earlier stop as new.
+func (c *Console) submittedBefore(stopTime int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.firstSubmit > 0 && c.firstSubmit <= stopTime
 }
 
 func (c *Console) quiet() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return time.Since(c.lastKey) > 850*time.Millisecond
+}
+
+type terminalExit uint32
+
+const controlExit terminalExit = 3221225786
+
+func (code terminalExit) Error() string {
+	return fmt.Sprintf("agy çıkış kodu %d", uint32(code))
 }
 
 type childTerm struct {
@@ -205,7 +240,7 @@ func spawnTerminal(exe string, args, env []string, cwd string, out io.Writer) (*
 			err = windows.GetExitCodeProcess(pi.Process, &code)
 		}
 		if err == nil && code != 0 {
-			err = fmt.Errorf("agy çıkış kodu %d", code)
+			err = terminalExit(code)
 		}
 		child.wait <- err
 	}()

@@ -80,6 +80,11 @@ func (a *App) listBranches() ([]neonBranch, error) {
 }
 
 func (a *App) applyBranch(ref string) (string, error) {
+	releaseQueue, lockErr := a.lockQueue()
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer releaseQueue()
 	if repository(a.project) == "" {
 		return "", errors.New("Git projesi gerekli")
 	}
@@ -182,6 +187,11 @@ func (a *App) applyBranch(ref string) (string, error) {
 }
 
 func (a *App) deleteBranch(ref string) (string, error) {
+	releaseQueue, lockErr := a.lockQueue()
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer releaseQueue()
 	if repository(a.project) == "" {
 		return "", errors.New("Git projesi gerekli")
 	}

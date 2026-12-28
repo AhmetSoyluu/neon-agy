@@ -10,10 +10,12 @@
   const svg = {
     refresh:
       '<path d="M20 11a8.1 8.1 0 0 0-14.2-5L3 9m0-6v6h6M4 13a8.1 8.1 0 0 0 14.2 5l2.8-3m0 6v-6h-6"/>',
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 6V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1"/>',
     history: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>',
     settings:
       '<path d="m9 4 1-2h4l1 2 2 1.2h2.3l2 3.5L20 11v2l1.3 2.3-2 3.5H17L15 20l-1 2h-4l-1-2-2-1.2H4.7l-2-3.5L4 13v-2L2.7 8.7l2-3.5H7Z"/><circle cx="12" cy="12" r="3.5"/>',
     info: '<circle r="9" cx="12" cy="12"/><path d="M12 11v5m0-9v.2"/>',
+    map: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="9" y="15" width="6" height="6" rx="1.5"/><path d="M6 9v3h12V9m-6 3v3"/>',
     layers: '<path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
     plus: '<path d="M5 12h14m-7-7v14"/>',
     eye: '<path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/>',
@@ -244,35 +246,77 @@
  ${sparkline(s.Trend?.[group])}${s.ETA?.[group] > 0 ? '<small class="forecast">Bu hızla yaklaşık ' + esc(s.ETA[group]) + ' dk kaldı</small>' : ''}
  </article>`;
   }
+  const currentRoute = () => state.HubError ? null : state.Routes?.[group === 'Gemini' ? 0 : 1];
+  const routePolicy = {
+    manual: 'Otomatik geçiş kapalı. Yalnızca seçili hesap kontrol edilir.',
+    circular: 'Seçili hesaptan başlanır. Kota dolduğunda sıradaki uygun hesap kontrol edilir.',
+    balanced: 'Önce en az oturumu olan hesap kontrol edilir. Eşitlikte sıradaki hesap seçilir.',
+    quota: 'Önce oturum sayısı karşılaştırılır. Eşit yükte kalan kotası yüksek olan hesap, ardından sıradaki hesap seçilir.',
+  };
+  const routeLabel = (item) => {
+    if (!item) return 'Kontrol edilecek';
+    if (item.state === 'cooldown') return 'Beklemede · ' + (item.estimated ? 'Tahmini kontrol ' : 'Kontrol ') + stamp(item.retry_at);
+    if (item.state === 'manual') return 'Geçiş kapalı';
+    if (item.state === 'unbound') return 'Bağlı değil';
+    return 'Kontrol edilecek';
+  };
+  function routeDetails() {
+    const plan = currentRoute();
+    if (!plan) return '<p>Hesap sırası okunamadı. Kotaları yenileyip tekrar dene.</p>';
+    const rows = [...plan.order, ...[1, 2, 3].filter((n) => !plan.order.includes(n))].map((n) => {
+      const item = plan.slots[n - 1];
+      const pos = plan.order.indexOf(n);
+      const info = [];
+      if (pos >= 0) info.push(`${pos + 1}. sırada`);
+      if (pos < 0) info.push(routeLabel(item));
+      if (item.state !== 'unbound') info.push(`${item.load} oturum`);
+      if (item.weight > 0 && plan.policy === 'quota' && item.measured_at > 0)
+        info.push(`Seçim ağırlığı ${item.weight}/100 · ${stamp(item.measured_at)}`);
+      return `<li><span class="routeNumber ${plan.next === n ? 'next' : ''}">0${n}</span>
+        <div><strong>${esc(name(n))}</strong><small>${esc(info.join(' · '))}</small></div></li>`;
+    }).join('');
+    return `<p>${group === 'Gemini' ? 'Gemini' : 'Claude ve GPT'} · ${esc(routePolicy[plan.policy] || '')}</p>
+      <ul class="routeList">${rows}</ul>
+      ${plan.policy === 'quota' ? '<p class="hint">Ağırlık, son 15 dakikada ölçülen beş saatlik ve haftalık yüzdelerin düşük olanına dayanır. Eski ölçümler kullanılmaz.</p>' : ''}
+      <p class="hint">Bu sıra yeni bir oturumun kontrol sırasıdır. Neon, her geçişte girişi ve kotayı yeniden denetler. Açık oturumlar değiştikçe sıra değişebilir.</p>`;
+  }
+  function explainRoute() {
+    modal('Hesap sırası', `<div id="routeDetails">${routeDetails()}</div>`);
+  }
   function drawSwitch() {
     const sw = $('auto');
     sw.setAttribute('aria-checked', String(state.Auto));
     sw.disabled = !known || locked || state.Busy;
+    const plan = currentRoute();
     const list = Array.from({ length: 3 }, (_, i) => ((state.Active - 1 + i) % 3) + 1);
-    const order = list.filter((n) => state.Bound[n - 1]);
+    const candidates = plan?.order || (state.HubError ? [] : list.filter((n) => state.Bound[n - 1]));
+    const skipped = list.filter((n) => state.Bound[n - 1] && !candidates.includes(n));
     const vacant = list.filter((n) => !state.Bound[n - 1]);
-    $('switchText').textContent = !known
-      ? 'Hesaplar kontrol ediliyor…'
-      : !state.Auto
-        ? 'Yalnızca seçilen hesap kullanılır.'
-        : count() < 2
-          ? 'Geçiş için iki bağlı hesap gerekir.'
-          : state.Prefs.NoBalance
-            ? 'Kota dolunca sıradaki uygun hesaba geçilir.'
-            : 'Yeni oturumlar en az kullanılan uygun hesaba atanır.';
-    $('flow').innerHTML = order
-      .concat(vacant)
+    const next = plan?.next ?? (state.HubError ? 0 : state.Active);
+    let text;
+    if (!known) text = 'Hesaplar kontrol ediliyor…';
+    else if (state.HubError) text = 'Hesap sırası okunamadı.';
+    else if (plan?.retry_at > 0)
+      text = (plan.estimated ? 'Tahmini kontrol · ' : 'Sonraki kontrol · ') + stamp(plan.retry_at);
+    else if (!state.Auto) text = 'Yalnızca seçilen hesap kullanılır.';
+    else if (count() < 2) text = 'Geçiş için iki bağlı hesap gerekir.';
+    else if (next) text = `İlk kontrol · Hesap ${next} · ${plan?.policy === 'quota' ? 'Yük ve kota' : state.Prefs.NoBalance ? 'Sırayla geçiş' : 'Dengeli dağıtım'}`;
+    else text = 'Kullanılabilir hesap bulunamadı.';
+    $('switchText').textContent = text;
+    $('flow').innerHTML = [...candidates, ...skipped, ...vacant]
       .map((n, i) => {
         const linked = state.Bound[n - 1];
-        const line = i ? `<i class="link ${!state.Auto || !linked ? 'off' : ''}"></i>` : '';
-        return (
-          line +
-          (linked
-            ? `<span title="${esc(name(n))}" class="node ${state.Active === n ? 'active' : ''}">0${n}</span>`
-            : `<button class="node off" title="Hesap ekle" data-cmd="add" aria-label="${n}. hesabı ekle" data-slot="${n}" ${disabled(locked || state.Busy || !known)}>${icon('plus')}</button>`)
-        );
+        const item = plan?.slots?.[n - 1];
+        const inactive = !candidates.includes(n);
+        const line = i ? `<i class="link ${!state.Auto || inactive ? 'off' : ''}"></i>` : '';
+        if (!linked)
+          return line + `<button class="node off" title="Hesap ekle" data-cmd="add" aria-label="${n}. hesabı ekle" data-slot="${n}" ${disabled(locked || state.Busy || !known)}>${icon('plus')}</button>`;
+        const cls = next === n ? 'active' : item?.state === 'cooldown' ? 'cooling' : inactive ? 'skipped' : '';
+        const label = name(n) + ' · ' + (state.HubError ? 'Sıra bilinmiyor' : routeLabel(item));
+        return line + `<button type="button" title="${esc(label)}" aria-label="${esc(label)} · Sırayı incele" data-cmd="route" data-slot="${n}" class="node ${cls}">0${n}</button>`;
       })
       .join('');
+    if ($('dialog').open && $('routeDetails')) $('routeDetails').innerHTML = routeDetails();
   }
   function drawTerminal() {
     const recent = state.Prefs.Recent || [],
@@ -302,10 +346,21 @@
     error: 'Hata',
     switching: 'Hesap değişiyor',
     waiting: 'Kota bekliyor',
+    rechecking: 'Kota doğrulanıyor',
     merging: 'Birleştiriliyor',
     recovering: 'Yeniden bağlanıyor',
   };
   const projectTitle = (path) => path?.split(/[\\/]/).filter(Boolean).pop() || path || 'Proje';
+  function waitNotice(job) {
+    if (!['waiting', 'rechecking'].includes(job.Phase) || !(job.WaitUntil > 0) || !Number.isFinite(job.WaitUntil)) return '';
+    const seconds = Math.ceil((job.WaitUntil - Date.now()) / 1000);
+    const minutes = Math.ceil(seconds / 60);
+    const remaining = seconds <= 0 ? 'Kontrol ediliyor'
+      : seconds < 60 ? seconds + ' sn kaldı'
+      : minutes < 60 ? minutes + ' dk kaldı'
+      : Math.floor(minutes / 60) + ' sa ' + (minutes % 60 ? (minutes % 60) + ' dk ' : '') + 'kaldı';
+    return `<div class="jobWait">${icon('clock')}<span>${job.WaitEstimated ? 'Tahmini kontrol' : 'Sonraki kontrol'} · ${esc(stamp(job.WaitUntil))}</span><b>${esc(remaining)}</b></div>`;
+  }
   function drawSessions() {
     const all = state.Sessions || [];
     $('liveCount').textContent = all.length ? all.length + ' oturum' : 'Oturumlar';
@@ -328,7 +383,7 @@
         const tone =
           job.Phase === 'error'
             ? 'dangerText'
-            : ['checking', 'review', 'switching', 'auth', 'waiting', 'recovering'].includes(job.Phase)
+            : ['checking', 'review', 'switching', 'auth', 'waiting', 'rechecking', 'recovering'].includes(job.Phase)
               ? 'pendingText'
               : job.Phase === 'idle'
                 ? 'quietText'
@@ -336,21 +391,30 @@
         return `<div class="job">
         <i>${icon(job.Kind === 'media' ? 'layers' : 'terminal')}</i>
         <div title="${esc(job.Project)}"><strong>${esc(title)}</strong><small>${esc(job.Specialty || (job.Kind === 'auto' ? 'Koordinatör' : type))} · ${esc(job.File || job.Key.slice(0, 6))}</small></div>
-        <div><strong>${job.Slot ? esc(name(job.Slot)) : job.Phase === 'waiting' ? 'Tüm hesaplar dolu' : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
+        <div><strong>${job.Slot ? esc(name(job.Slot)) : job.Phase === 'waiting' ? (state.Auto ? 'Tüm hesaplar dolu' : 'Seçili hesap dolu') : job.Phase === 'rechecking' ? 'Tekrar kontrol' : 'Seçiliyor'}</strong><small>${esc(job.Model || 'Varsayılan model')}</small></div>
         <span class="jobState ${tone}">${esc(phaseLabel[job.Phase] || 'Bağlı')}</span>
         <time title="Başlangıç">${esc(new Date(job.Started).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }))}</time>
+        ${waitNotice(job)}
       </div>`;
       })
       .join('');
     $('sessions').innerHTML = `<div class="sessionTop">
       <h3>Oturumlar <span>${all.length}</span></h3>
       <span class="policy">${!state.Auto ? 'Tek hesap' : state.Prefs.NoBalance ? 'Sırayla geçiş' : 'Dengeli dağıtım'}</span>
+      <button data-cmd="sessionList" class="outlined"${disabled(locked || !state.Prefs.Recent?.length)}>${icon('history')}Konuşmalar</button>
       <button data-cmd="backups" class="outlined">${icon('shield')}Yedekler · ${state.Backups?.length || 0}</button>
     </div>${state.HubError ? '<p class="sessionsEmpty">Oturum bilgileri okunamadı.</p>' : rows || '<p class="sessionsEmpty">Açık oturum yok. Yeni terminaller burada görünür.</p>'}`;
   }
+  function savedWorkers(t) {
+    return (t?.Specialists || []).filter((s) => ['kaydedildi', 'korundu'].includes(s.State)).length;
+  }
+
+  const searchText = (value) =>
+    String(value ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i');
+
   function renderWorkRows(items, board) {
     const firstQueued = items.find((t) => t.Phase === 'sırada')?.ID || '';
-    const q = taskQuery.trim().toLowerCase();
+    const q = searchText(taskQuery.trim());
     const filtered = items
       .slice()
       .reverse()
@@ -361,9 +425,8 @@
         if (!q) return true;
         const hay = [t.Task, t.ID, t.Model, t.Branch, t.Error, ...(t.Files || [])]
           .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(q);
+          .join(' ');
+        return searchText(hay).includes(q);
       });
     if (!filtered.length && items.length) {
       return '<div class="emptyLog">Filtreyle eşleşen görev yok.</div>';
@@ -376,8 +439,14 @@
             ? ' quietText'
             : '';
         const meta = [];
+        if (t.ReviewChunks > 1) meta.push((t.ApprovedChunks || 0) + '/' + t.ReviewChunks + ' bölüm onaylandı');
+        if (t.ModelCalls > 0) {
+          const cap = board.CallLimit ? '/' + board.CallLimit : '';
+          meta.push(t.ModelCalls + cap + ' çağrı');
+        }
         if (t.Model) meta.push(t.Model);
-        if (t.Agents > 0) meta.push(t.Agents + ' uzman');
+        if (t.WorkersPending) meta.push(savedWorkers(t) + '/' + t.Agents + ' uzman kayıtlı');
+        else if (t.Agents > 0) meta.push(t.Agents + ' uzman');
         if (t.Branch)
           meta.push(
             t.Branch + (t.BranchApplied ? ' (uygulandı)' : t.BranchDeleted ? ' (silindi)' : ''),
@@ -395,7 +464,14 @@
           actions = `<button class="outlined" data-cmd="studioBranchApply" data-id="${esc(t.ID)}"${disabled(locked)}>Dalı uygula</button>`;
         else if (t.Phase === 'tamamlandı' && !t.Branch && !t.BranchOnly)
           actions = `<button class="outlined" data-cmd="studioUndo" data-id="${esc(t.ID)}"${disabled(locked)}>Geri al</button>`;
-        else if (t.Phase === 'kesildi') {
+        else if (t.WorkersPending && ['kesildi', 'başarısız'].includes(t.Phase)) {
+          const busy = locked || board.Blocked || board.Paused || !count();
+          actions =
+            `<button class="outlined" data-cmd="studioCancel" data-id="${esc(t.ID)}"${disabled(locked)}>İptal</button>` +
+            `<button class="primary" data-cmd="studioResume" data-id="${esc(t.ID)}"${disabled(busy)}>Sürdür</button>`;
+        } else if (t.Workspace && !t.Files?.length && ['kesildi', 'başarısız'].includes(t.Phase)) {
+          actions = `<button class="primary" data-cmd="studioResume" data-id="${esc(t.ID)}"${disabled(locked || board.Blocked || board.Paused || !count())}>Sürdür</button>`;
+        } else if (t.Phase === 'kesildi') {
           const [cmd, lbl] = t.Files?.length
             ? ['studioRestore', 'Kurtar']
             : t.Workspace
@@ -414,6 +490,7 @@
       .join('');
   }
   function drawStudio() {
+    const scrollTop = $('workList')?.scrollTop || 0;
     const prevSearch = document.activeElement?.id === 'taskSearch' ? document.activeElement : null;
     const selStart = prevSearch?.selectionStart ?? null;
     const selEnd = prevSearch?.selectionEnd ?? null;
@@ -423,7 +500,7 @@
       notes = state.Notes || [];
     const waiting = items.filter((t) => t.Phase === 'sırada').length;
     const prunable = items.some((t) =>
-      ['tamamlandı', 'iptal', 'geri alındı', 'değişiklik yok', 'başarısız'].includes(t.Phase),
+      !(t.WorkersPending && savedWorkers(t) > 0) && ['tamamlandı', 'iptal', 'geri alındı', 'değişiklik yok', 'başarısız'].includes(t.Phase),
     );
     const active = items.some(
       (t) =>
@@ -445,7 +522,7 @@
           ? 'Çalışıyor'
           : waiting + ' sırada';
     const release = state.Release;
-    const version = state.Version || '4.4.0';
+    const version = state.Version || '5.0.0';
     const shortVer = version.split('.').slice(0, 2).join('.');
     const list = renderWorkRows(items, board);
     const filterBar = items.length
@@ -475,10 +552,11 @@
     <button data-cmd="projectSettings" class="subtle"${disabled(locked || !root)}>Proje</button>
     <button data-cmd="timeline" class="subtle">${icon('history')}Geçmiş</button>
     <button data-cmd="studioNew" class="outlined"${disabled(locked || board.Blocked)}>${icon('plus')}Görev ekle</button>
-    ${active && !board.Paused ? '<button data-cmd="studioPause" class="outlined">Duraklat</button>' : `<button data-cmd="studioRun" class="primary"${disabled(locked || !waiting || board.Blocked)}>Kuyruğu başlat</button>`}</div>
+    ${board.Paused ? `<button data-cmd="studioUnpause" class="outlined"${disabled(locked)}>Duraklatmayı kaldır</button>` : active ? '<button data-cmd="studioPause" class="outlined">Duraklat</button>' : `<button data-cmd="studioRun" class="primary"${disabled(locked || !waiting || board.Blocked)}>Kuyruğu başlat</button>`}</div>
     ${filterBar}
     ${items.length ? '<div class="workList" id="workList">' + list + '</div>' : ''}
     <div class="workFoot"><span>${release?.Newer ? 'Yeni sürüm yayımlandı · ' + esc(release.Version) : release?.Checked ? 'GitHub sürümü · ' + esc(release.Version) : 'Neon ' + esc(version)}</span><div class="workFootActions"><button class="subtle" data-cmd="studioDoctor">Sistem</button><button class="subtle" data-cmd="studioClean"${disabled(locked || !root)}>Temizle</button><button class="subtle" data-cmd="versionCheck">Güncellemeleri denetle</button></div></div>`;
+    if (scrollTop && $('workList')) $('workList').scrollTop = scrollTop;
     if (prevSearch) {
       const nextSearch = $('taskSearch');
       if (nextSearch) {
@@ -599,16 +677,16 @@
   function renderDoctorModal(rep, actions = []) {
     const badgeLabel = { ok: 'Tamam', warn: 'Uyarı', error: 'Hata', info: 'Bilgi' };
     const fixLabel = { hooks: 'Onar', disk: 'Temizle', tray: 'Simgeyi aç' };
-    const checks = rep?.Checks || [];
-    const hasFix = checks.some((c) => c.Fix && fixLabel[c.Fix]);
+    const checks = Array.isArray(rep?.checks) ? rep.checks : [];
+    const hasFix = checks.some((c) => Object.hasOwn(fixLabel, c.fix));
     const rows = checks
       .map((c) => {
-        const st = ['ok', 'warn', 'error', 'info'].includes(c.Status) ? c.Status : 'info';
+        const st = ['ok', 'warn', 'error', 'info'].includes(c.status) ? c.status : 'info';
         const fixBtn =
-          c.Fix && fixLabel[c.Fix]
-            ? `<button type="button" class="outlined doctorFixBtn" data-cmd="studioDoctorFix" data-fix="${esc(c.Fix)}"${disabled(locked)}>${fixLabel[c.Fix]}</button>`
+          Object.hasOwn(fixLabel, c.fix)
+            ? `<button type="button" class="outlined doctorFixBtn" data-cmd="studioDoctorFix" data-fix="${esc(c.fix)}"${disabled(locked)}>${fixLabel[c.fix]}</button>`
             : '';
-        return `<div class="doctorRow"><span class="doctorBadge ${st}">${badgeLabel[st]}</span><div><strong>${esc(c.Label)}</strong><small>${esc(c.Detail)}</small></div>${fixBtn}</div>`;
+        return `<div class="doctorRow"><span class="doctorBadge ${st}">${badgeLabel[st]}</span><div><strong>${esc(c.label)}</strong><small>${esc(c.detail)}</small></div>${fixBtn}</div>`;
       })
       .join('');
     const banner = actions.length
@@ -616,8 +694,155 @@
       : '';
     modal(
       'Sistem durumu',
-      `<p class="hint">Neon ${esc(rep?.Version || state.Version || '4.4.0')} · Salt okunur yerel denetim</p>${banner}<div class="doctorList">${rows}</div><div class="actions">${hasFix ? `<button type="button" class="primary" data-cmd="studioDoctorFix" data-fix="all"${disabled(locked)}>Sorunları onar</button>` : ''}<button type="button" class="outlined" data-cmd="studioDoctor">Yenile</button></div>`,
+      `<p class="hint">Neon ${esc(rep?.version || state.Version || '5.0.0')} · Salt okunur yerel denetim</p>${banner}<div class="doctorList">${rows}</div>
+       <div class="localChecks">
+         <button class="outlined rehearsalBtn" data-cmd="rehearse">${icon('swap')}Çevrimdışı geçiş provası</button>
+         ${state.StudioRoot ? `<button class="outlined rehearsalBtn" data-cmd="projectMap">${icon('map')}Proje haritası</button>
+           <button class="outlined rehearsalBtn" data-cmd="pageFlow">${icon('layers')}Yerel tarayıcı testi</button>` : ''}
+       </div>
+       <div class="actions">${hasFix ? `<button type="button" class="primary" data-cmd="studioDoctorFix" data-fix="all"${disabled(locked)}>Sorunları onar</button>` : ''}<button type="button" class="outlined" data-cmd="studioDoctor">Yenile</button></div>`,
     );
+  }
+  async function projectMap(query = '', Root = state.StudioRoot) {
+    if (!Root) return;
+    const title = 'Proje haritası';
+    if (Root !== state.StudioRoot) {
+      modal(title, '<p>Seçili proje değişti. Haritayı yeniden aç.</p>');
+      return;
+    }
+    modal(title, '<div id="mapPending" class="emptyLog"><i class="loading">' + icon('refresh') + '</i><p>Yerel dosya bağlantıları bulunuyor…</p></div>');
+    const pending = $('mapPending');
+    let report;
+    try {
+      report = await rpc('projectMap', { Root, Text: query });
+    } catch (err) {
+      if ($('dialog').open && $('mapPending') === pending) modal(title, `<div class="errorBox">${esc(err.message)}</div>`);
+      return;
+    }
+    if (!$('dialog').open || $('mapPending') !== pending) return;
+    if (Root !== state.StudioRoot) {
+      modal(title, '<p>Seçili proje değişti. Haritayı yeniden aç.</p>');
+      return;
+    }
+    const files = report.files || [];
+    const byPath = new Map(files.map((f) => [f.path, f]));
+    const link = (name) => `<button type="button" data-path="${esc(name)}">${esc(name)}</button>`;
+    const group = (heading, names) => names?.length
+      ? `<section><h4>${esc(heading)}</h4>${names.map(link).join('')}</section>` : '';
+    modal(title, `
+      <div id="mapView">
+        <p class="hint selectable">${esc(projectTitle(Root))} · ${esc(report.total)} dosya · ${esc(report.links)} bağlantı · 0 model çağrısı</p>
+        <div class="mapSearch">
+          <input type="search" id="mapQuery" aria-label="Dosya veya konu" placeholder="Dosya veya konu ara" maxlength="1200" value="${esc(query)}">
+          <button type="button" class="primary" id="mapSearch">Ara</button>
+        </div>
+        ${query && !report.matched && files.length ? '<p class="hint">Eşleşme yok. Projenin genel görünümü gösteriliyor.</p>' : ''}
+        ${files.length ? `<div class="mapColumns">
+          <nav id="mapList" aria-label="İlgili dosyalar">${files.map(f => link(f.path)).join('')}</nav>
+          <div id="mapDetail" aria-live="polite"></div>
+        </div>` : '<p>Git dizininde haritaya uygun dosya bulunamadı.</p>'}
+        <p class="hint">${report.limited ? 'Kısmi harita. ' : ''}${esc(report.scanned)} kaynak tarandı. Bağlantılar yerel koddan tahmin edilir.</p>
+      </div>`);
+    const input = $('mapQuery');
+    const choose = (name, moveFocus) => {
+      const item = byPath.get(name);
+      if (!item) return projectMap(name, Root);
+      let current;
+      for (const button of $('mapList').querySelectorAll('button')) {
+        const active = button.dataset.path === name;
+        button.setAttribute('aria-pressed', String(active));
+        if (active) current = button;
+      }
+      const relations = group('Kullandığı dosyalar', item.uses)
+        + group('Bu dosyayı kullananlar', item.usedBy) + group('Testler', item.tests);
+      $('mapDetail').innerHTML = `<h3 id="mapSelected" class="selectable" tabindex="-1">${esc(name)}</h3>
+        ${relations || '<p class="hint">İzlenen dosyalarla doğrudan bağlantı bulunamadı.</p>'}`;
+      $('mapDetail').scrollTop = 0;
+      if (moveFocus) {
+        current?.scrollIntoView?.({ block: 'nearest' });
+        $('mapSelected').focus({ preventScroll: true });
+      }
+    };
+    $('mapView').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-path]');
+      if (btn) choose(btn.dataset.path, Boolean(btn.closest('#mapDetail')));
+    });
+    $('mapSearch').onclick = () => projectMap(input.value.trim(), Root);
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        $('mapSearch').click();
+      }
+    };
+    if (files.length) choose(files[0].path, false);
+    input.focus();
+  }
+  function renderPageTest(report) {
+    if (!Array.isArray(report?.screens)) return '';
+    const labels = { masaustu: 'Masaüstü', tablet: 'Tablet', mobil: 'Mobil' };
+    const rows = report.screens.map((s) => {
+      const label = labels[s.name] || s.name;
+      const info = s.ok
+        ? (report.steps ? s.completed + '/' + report.steps + ' adım geçti' : 'Yerleşim uygun')
+        : ((s.failedStep ? s.failedStep + '. adım · ' : '') + (s.reason || 'Doğrulanamadı'));
+      return `<div class="flowScreen"><span class="doctorBadge ${s.ok ? 'ok' : 'error'}">${s.ok ? 'Geçti' : 'Hata'}</span>
+        <div><strong>${esc(label)} · ${esc(s.width)}×${esc(s.height)}</strong><small>${esc(info)}</small></div></div>`;
+    }).join('');
+    return `<div class="pageTests"><p>Yerel tarayıcı testi</p>${rows}</div>`;
+  }
+  function pageFlow() {
+    const Root = state.StudioRoot;
+    if (!Root) return;
+    modal(
+      'Yerel tarayıcı testi',
+      `<p class="hint">${esc(Root)}</p><p>Bu projenin statik sayfası üç farklı ekran boyutunda geçici tarayıcı profilleriyle açılacak. Varsa neon.akis.json içindeki form ve tıklama adımları çalışacak.</p><p>Üç görüntü bilgisayarına kaydedilir. Model kotası kullanılmaz.</p>`,
+      'Testi başlat',
+      async () => {
+        modal('Yerel tarayıcı testi', `<div id="flowPending" class="emptyLog"><i class="loading">${icon('refresh')}</i><p>Masaüstü, tablet ve mobil görünüm deneniyor…</p></div>`);
+        const pending = $('flowPending');
+        try {
+          const result = await rpc('pageFlow', { Root });
+          if (!$('dialog').open || $('flowPending') !== pending) return;
+          const title = result.ok ? 'Üç ekran da geçti' : 'Sorun bulundu';
+          modal(title, `<p class="hint">${esc(projectTitle(Root))} · ${esc(result.steps)} adım · 0 model çağrısı</p>
+            ${renderPageTest(result)}
+            <p class="hint selectable">Görüntü klasörü<br>${esc(result.output)}</p>`);
+        } catch (err) {
+          if ($('dialog').open && $('flowPending') === pending) {
+            modal('Yerel tarayıcı testi', `<div class="errorBox">${esc(err.message)}</div>`);
+          }
+        }
+      },
+    );
+  }
+  async function runRehearsal() {
+    const title = 'Çevrimdışı geçiş provası';
+    const back = '<div class="actions"><button type="button" class="outlined" data-cmd="studioDoctor">Sistem durumuna dön</button></div>';
+    modal(title, '<div id="proofPending" class="emptyLog"><i class="loading">' + icon('refresh') + '</i><p>Üç örnek oturumda geçişler deneniyor…</p></div>');
+    const pending = $('proofPending');
+    try {
+      const result = await rpc('rehearse');
+      if (!$('dialog').open || $('proofPending') !== pending) return;
+      const rows = result?.Sessions || [];
+      if (!result.Passed || result.Mode !== 'offline' || result.ModelCalls !== 0 || rows.length !== 3 ||
+          !result.LocksReleased || !result.MissingRecordStopped ||
+          rows.some((row) => !row.Backup || !row.NoReplay || !row.Restored || row.Order?.join(',') !== '1,2,3')) {
+        throw Error('Geçiş kontrollerinin tümü tamamlanamadı.');
+      }
+      const list = rows.map((row) =>
+        `<div class="rehearsalRow"><span>${icon('terminal')}Terminal ${esc(row.Terminal)}</span><strong>${esc(row.Order.join(' → '))}</strong>${icon('check')}</div>`
+      ).join('');
+      modal(title,
+        `<p class="hint">Örnek hesaplar · 0 model çağrısı · ${esc(result.DurationMs)} ms</p>
+        <div class="rehearsalRows">${list}</div>
+        <p>Üç oturum da kendi konuşması ve şifreli yedeğiyle devam etti. Tamamlanan adımlar tekrarlanmadı.</p>
+        <p>Eksik kayıtta işlem güvenle durdu. Oturum kilitleri bırakıldı.</p>
+        <p class="hint">Kota uyarıları bu bilgisayarda canlandırıldı. Google hesaplarına bağlanılmadı.</p>${back}`);
+    } catch (e) {
+      if ($('dialog').open && $('proofPending') === pending) {
+        modal(title, `<div class="errorBox">${esc(e.message)}</div>${back}`);
+      }
+    }
   }
   function studioDoctor() {
     modal(
@@ -638,19 +863,21 @@
     if (locked) return;
     locked = true;
     draw();
+    let updated;
     try {
       const res = await rpc('studioDoctorFix', { Root: state.StudioRoot || '', Text: target || 'all' });
       if (res?.State) setState(res.State);
       const acts = Array.isArray(res?.Actions) ? res.Actions : [];
-      if ($('dialog').open && $('dTitle')?.textContent === 'Sistem durumu') {
-        renderDoctorModal(res?.Report || {}, acts);
-      }
+      updated = { report: res?.Report || {}, acts };
       notify(acts.length ? acts.join(' · ') : 'Onarılacak sorun bulunmadı.');
     } catch (e) {
       notify(e.message, true);
     } finally {
       locked = false;
       draw();
+      if (updated && $('dialog').open && $('dTitle')?.textContent === 'Sistem durumu') {
+        renderDoctorModal(updated.report, updated.acts);
+      }
     }
   }
   function studioReport() {
@@ -751,6 +978,7 @@
     const worktrees = (rep.Swarm || 0) + (rep.Restore || 0);
     if (worktrees > 0) parts.push(worktrees + ' çalışma alanı');
     if (rep.Transactions > 0) parts.push(rep.Transactions + ' yama');
+    if (rep.Steps > 0) parts.push(rep.Steps + ' uzman kaydı');
     if (rep.Previews > 0) parts.push(rep.Previews + ' önizleme');
     if (rep.Checkpoints > 0) parts.push(rep.Checkpoints + ' kontrol noktası');
     if (!parts.length) return 'Temizlenecek öğe yok.';
@@ -769,17 +997,31 @@
         );
       const dur = t.Started && t.Finished ? formatDuration(t.Started, t.Finished) : '';
       if (dur) meta.push(dur);
+      const roles = {
+        plan: 'Planlama', swarm: 'Uzman', review: 'İnceleme', visual: 'Görsel',
+        repair: 'Düzeltme', retry: 'Yeniden deneme',
+      };
+      const usage = Object.entries(roles)
+        .filter(([key]) => t.CallsByRole?.[key] > 0)
+        .map(([key, label]) => label + ' ' + t.CallsByRole[key]);
+      const usageBlock = usage.length
+        ? `<p class="hint">${esc(t.ModelCalls)} çağrı · ${esc(usage.join(' · '))}</p>`
+        : '';
       const specBlock =
         Array.isArray(t.Specialists) && t.Specialists.length
           ? `<div class="specList">${t.Specialists.map((s) => {
               const sdur = s.DurationMs > 0 ? formatDuration(0, s.DurationMs) : '';
               const sfiles = Array.isArray(s.Files) && s.Files.length ? s.Files.join(' · ') : '';
-              return `<div class="specCard"><div class="specHead"><strong>${esc(s.Role || 'Uzman')}</strong><small>${esc([sdur, s.Files?.length ? s.Files.length + ' dosya' : ''].filter(Boolean).join(' · '))}</small></div>${s.Summary ? `<small>${esc(s.Summary)}</small>` : ''}${sfiles ? `<small>${esc(sfiles)}</small>` : ''}${s.Error ? `<div class="errorText">${esc(s.Error)}</div>` : ''}</div>`;
+              return `<div class="specCard"><div class="specHead"><strong>${esc(s.Role || 'Uzman')}</strong><small>${esc([s.State, sdur, s.Files?.length ? s.Files.length + ' dosya' : ''].filter(Boolean).join(' · '))}</small></div>${s.Summary ? `<small>${esc(s.Summary)}</small>` : ''}${sfiles ? `<small>${esc(sfiles)}</small>` : ''}${s.Error ? `<div class="errorText">${esc(s.Error)}</div>` : ''}</div>`;
             }).join('')}</div>`
           : '';
       const branchBlock =
         t.Branch && !t.BranchDeleted
           ? `<div class="branchActions"><button type="button" class="primary" data-cmd="studioBranchApply" data-id="${esc(t.ID)}"${disabled(locked || t.BranchApplied)}>${t.BranchApplied ? 'Dal uygulandı' : 'Dalı uygula'}</button><button type="button" class="outlined" data-cmd="studioBranchDelete" data-id="${esc(t.ID)}"${disabled(locked)}>Dalı sil</button></div>`
+          : '';
+      const reviewControls =
+        t.Workspace && !t.Files?.length && ['kesildi', 'başarısız'].includes(t.Phase)
+          ? `<button type="button" class="outlined" data-cmd="studioRecheck" data-id="${esc(t.ID)}"${disabled(locked || state.Studio?.Blocked || !count())}>Baştan doğrula</button>`
           : '';
       const patchControls =
         t.Files?.length || t.Workspace
@@ -791,6 +1033,10 @@
         <p class="hint">${esc(meta.join(' · '))}</p>
         ${t.Summary ? `<p>${esc(t.Summary)}</p>` : ''}
         ${t.Error ? `<div class="errorBox">${esc(t.Error)}</div>` : ''}
+        ${usageBlock}
+        ${renderPageTest(t.PageTest)}
+        ${t.SavedChecks > 0 ? `<p class="hint">${Number(t.SavedChecks)} inceleme adımı önceki onaydan alındı.</p>` : ''}
+        ${reviewControls}
         ${specBlock}
         ${branchBlock}
         <p class="hint">${esc(t.Checkpoint || t.ID)}</p>
@@ -799,7 +1045,18 @@
       );
       return;
     }
+    const remaining = state.Studio?.CallLimit
+      ? `Mevcut sınırda ${Math.max(0, state.Studio.CallLimit - (t?.ModelCalls || 0))} çağrı kaldı.`
+      : '';
+    const resumeInfo = t?.WorkersPending
+      ? `${savedWorkers(t)} uzmanın kaydı korunacak. ${Math.max(0, (t.Agents || 0) - savedWorkers(t))} uzman görevi kaldı.`
+      : 'Yerel testler yeniden çalışır. İçerik ve model değişmediyse onaylanmış bölümler korunur.';
     const [title, body, ok] = {
+      studioResume: [
+        'Kaldığı yerden sürdür',
+        `${resumeInfo} Eksik adımlar model kotası kullanır. ${remaining} ${t?.BranchOnly ? 'Sonuç ayrı dala kaydedilecek.' : 'Doğrulanmış sonuç projeye uygulanacak.'}`,
+        'Sürdür',
+      ],
       studioRecheck: [
         'Yeniden doğrula',
         'Birleşen kopyada test ve denetim çalışır. Model kotası kullanılır.',
@@ -825,7 +1082,13 @@
         'Bu projedeki görevler model kotası kullanır. Test komutları yerel bilgisayarda çalışır. Yalnız güvendiğin projelerde başlat.',
         'Başlat',
       ],
-      studioCancel: ['Görevi iptal et', 'Bu görev kuyruktan çıkarılacak.', 'İptal et'],
+      studioCancel: [
+        'Görevi iptal et',
+        t?.WorkersPending
+          ? 'Kaydedilen uzman çıktıları artık sürdürülemeyecek. Ana proje değişmeyecek.'
+          : 'Bu görev kuyruktan çıkarılacak.',
+        'İptal et',
+      ],
       studioRetry: [
         'Görevi yeniden sıraya al',
         'Aynı görev metniyle yeni bir kuyruk kaydı oluşturulacak.',
@@ -845,7 +1108,10 @@
       ok,
       async () => {
         closeDialog();
-        await change(cmd, { Root, Text: targetText }, 'İşlem tamamlandı.');
+        const msg = ['studioRun', 'studioResume', 'studioRecheck'].includes(cmd)
+          ? 'İşlem terminalde başlatıldı.'
+          : 'İşlem tamamlandı.';
+        await change(cmd, { Root, Text: targetText }, msg);
       },
       cmd === 'studioUndo' || cmd === 'studioBranchDelete',
     );
@@ -934,6 +1200,10 @@
           .map(([v, lbl]) => `<option value="${v}"${checkProfile === v ? ' selected' : ''}>${lbl}</option>`)
           .join('')}
       </select></div>
+      <div class="row"><label for="projLimit">Görev başına çağrı sınırı</label>
+        <input id="projLimit" type="number" min="0" max="200" step="1" required value="${Number(board.CallLimit || 0)}" aria-describedby="limitHelp">
+      </div>
+      <p class="hint" id="limitHelp">0 sınırsızdır. Auto ve kuyrukta her uzman, inceleme ve yeniden deneme sayılır. Sürdürmek sayacı sıfırlamaz.</p>
       <label class="row optLabel">Otomasyon (Auto, kuyruk ve Swarm)<input id="projAuto" type="checkbox"${!board.Blocked ? ' checked' : ''}></label>
       <label class="row optLabel">Otomatik proje hafızası<input id="projMemory" type="checkbox"${!board.NoMemory ? ' checked' : ''}></label>
       <label class="row optLabel">MCP kuyruk ve inceleme erişimi<input id="projMcp" type="checkbox"${board.AllowMCP ? ' checked' : ''}></label>
@@ -942,8 +1212,16 @@
       <p class="hint">Bu ayarlar proje klasörünün dışında, Windows hesabına özel olarak şifreli saklanır.</p>`,
       'Kaydet',
       async () => {
+        const CallLimit = $('projLimit').valueAsNumber;
+        if (!Number.isInteger(CallLimit) || CallLimit < 0 || CallLimit > 200) {
+          $('dError').textContent = 'Çağrı sınırı için 0 ile 200 arasında bir tam sayı gir.';
+          $('dError').hidden = false;
+          $('projLimit').focus();
+          return;
+        }
         const params = {
           Root,
+          CallLimit,
           Text: $('projPerm').value,
           DefaultAgents: Number($('projAgents').value || 0),
           ModelTier: $('projModel').value,
@@ -994,6 +1272,128 @@
     );
     loadCleanPreview(false);
   }
+  const sessionStates = {
+    pending: 'Kota bekliyor', review: 'Kontrol gerekli', backup: 'Yedek var',
+    missing: 'Dosya eksik', active: 'Açık', ready: 'Hazır',
+  };
+
+  function bindSessionSearch(rows) {
+    const search = $('sessionSearch');
+    const filter = $('sessionFilter');
+    const items = [...$('sessionRows').children].map((el, i) => ({
+      el, key: searchText([rows[i].ID, rows[i].Model, el.textContent].join(' ')),
+    }));
+    function apply() {
+      let count = 0;
+      const parts = searchText(search.value).trim().split(/\s+/);
+      for (const { el, key } of items) {
+        el.hidden = Boolean(filter.value && el.dataset.status !== filter.value) ||
+          !parts.every((part) => key.includes(part));
+        if (!el.hidden) count++;
+      }
+      $('sessionCount').textContent = count + ' / ' + items.length + ' kayıt';
+      $('sessionNoMatch').hidden = count !== 0;
+      $('sessionReset').hidden = !filter.value && !search.value;
+      $('sessionManual').hidden = true;
+      $('sessionCopyStatus').textContent = '';
+      $('sessionRows').scrollTop = 0;
+    }
+    search.oninput = filter.onchange = apply;
+    $('sessionReset').onclick = () => {
+      search.value = filter.value = '';
+      apply();
+      search.focus();
+    };
+    apply();
+    search.focus({ preventScroll: true });
+  }
+
+  async function copySessionID(button) {
+    const id = button.dataset.id;
+    const note = $('sessionCopyStatus');
+    const manual = $('sessionManual');
+    manual.hidden = true;
+    try {
+      await navigator.clipboard.writeText(id);
+      note.textContent = 'Konuşma kimliği kopyalandı.';
+    } catch {
+      if (!note.isConnected || !$('dialog').open) return;
+      note.textContent = 'Seçili kimliği Ctrl+C ile kopyala.';
+      manual.value = id;
+      manual.hidden = false;
+      manual.focus();
+      manual.select();
+    }
+  }
+
+  async function sessionList() {
+    const Root = state.Prefs.Recent?.[0];
+    if (!Root) return;
+    modal('Proje konuşmaları', '<div class="emptyLog" id="sessionLoading">Kayıtlar açılıyor…</div>');
+    const target = $('sessionLoading');
+    try {
+      const rows = await rpc('sessionList', { Root });
+      if (!target.isConnected || !$('dialog').open || state.Prefs.Recent?.[0] !== Root) return;
+      if (!rows?.length) {
+        modal('Proje konuşmaları', '<div class="emptyLog">Bu klasörde kayıtlı konuşma yok.</div>');
+        return;
+      }
+      const prefixes = new Map();
+      for (const row of rows) {
+        const key = row.ID.slice(0, 8);
+        prefixes.set(key, (prefixes.get(key) || 0) + 1);
+      }
+      const statuses = new Set();
+      const html = rows.map((s) => {
+        const pending = s.Available && s.Pending && !s.NeedsCheck;
+        const recover = !s.Available && !s.Active && s.BackupTime > 0;
+        const status = s.Active ? 'active' : recover ? 'backup' : !s.Available ? 'missing' :
+          s.NeedsCheck ? 'review' : pending ? 'pending' : 'ready';
+        statuses.add(status);
+        const key = s.ID.slice(0, 8);
+        const shortID = prefixes.get(key) === 1 ? key : s.ID;
+        const off = disabled(locked || s.Active || (!s.Available && !recover) || state.Editing || !count());
+        const when = s.Updated ? stamp(s.Updated) : 'Eski kayıt';
+        const info = [recover ? 'Yedek ' + stamp(s.BackupTime) : when, s.Model || 'Varsayılan model'].join(' · ');
+        return `<div class="recoveryRow conversationRow" data-status="${status}">
+          <div><div class="sessionKey">
+            <button class="sessionID" data-cmd="copySession" data-id="${esc(s.ID)}"
+              aria-label="Konuşma kimliğini kopyala ${esc(shortID)}" title="Kimliği kopyala · ${esc(s.ID)}">
+              <strong>${esc(shortID)}</strong>${icon('copy')}</button>
+            <span class="conversationState">${sessionStates[status]}</span>
+          </div><p>${esc(info)}</p></div>
+          <div class="conversationActions">
+            ${pending ? `<button class="subtle" data-cmd="sessionInspect" data-id="${esc(s.ID)}" data-root="${esc(Root)}" title="Mesaj göndermeden aç"${off}>İncele</button>` : ''}
+            ${recover
+              ? `<button class="outlined" data-cmd="sessionRecover" data-root="${esc(Root)}" data-id="${esc(s.ID)}" data-when="${esc(s.BackupTime)}"${off}>Geri yükle</button>`
+              : `<button class="outlined" data-cmd="sessionOpen" data-id="${esc(s.ID)}"
+                  data-root="${esc(Root)}" data-pending="${pending ? '1' : '0'}"${off}>${s.NeedsCheck ? 'İncele' : pending ? 'Sürdür' : 'Aç'}</button>`}
+          </div>
+        </div>`;
+      }).join('');
+      const options = Object.entries(sessionStates).filter(([key]) => statuses.has(key))
+        .map(([key, label]) => `<option value="${key}">${label}</option>`).join('');
+      modal('Proje konuşmaları', `
+        <div class="sessionTools">
+          <input id="sessionSearch" type="search" autocomplete="off" spellcheck="false" maxlength="120"
+            aria-label="Konuşmalarda ara" placeholder="Kimlik, model veya durum ara">
+          <select id="sessionFilter" aria-label="Konuşma durumu"><option value="">Tüm durumlar</option>${options}</select>
+        </div>
+        <div class="sessionMeta"><span title="${esc(Root)}">${esc(projectTitle(Root))}</span>
+          <span id="sessionCount" role="status"></span>
+          <button id="sessionReset" class="subtle" hidden>Temizle</button>
+        </div>
+        <div id="sessionCopyStatus" role="status"></div>
+        <input id="sessionManual" aria-label="Tam konuşma kimliği" readonly hidden>
+        <div id="sessionRows">${html}</div>
+        <div id="sessionNoMatch" class="emptyLog" hidden>Eşleşen konuşma yok.</div>
+        <p class="hint">Kimliğe tıklayarak tamamını kopyala. İncele, mesaj göndermeden açar.</p>
+        <code>neon devam KİMLİK --incele</code>`);
+      bindSessionSearch(rows);
+    } catch (e) {
+      if (target.isConnected) target.textContent = e.message;
+    }
+  }
   function backups() {
     const entries = state.Backups || [];
     const list = entries
@@ -1007,14 +1407,15 @@
       .join('');
     modal(
       'Kota geçişi yedekleri',
-      '<p>Son 12 konuşma yedeği bu Windows hesabıyla şifrelenir. Konuşma duruyorsa mevcut kayıt açılır. Eksikse yedekten geri yüklenir.</p>' +
+      '<p>Yedekler bu Windows hesabıyla şifrelenir. Açık oturumlar korunurken 12 yedek sınırı geçici olarak aşılabilir. Mevcut kayıt açılır, eksik kayıt yedekten geri yüklenir.</p>' +
         (list || '<div class="emptyLog">Henüz yedek yok.</div>') +
         '<p class="hint">Dosya değişiklikleri geri alınmaz. Açılan terminal otomatik mesaj göndermez ve normal araç izinlerini kullanır.</p>',
     );
   }
   function draw() {
-    const cmd = document.activeElement?.dataset?.cmd,
-      slot = document.activeElement?.dataset?.slot;
+    const focused = document.activeElement?.dataset;
+    // Several tasks can have the same command. Never redirect focus to a different task.
+    const focusKey = focused?.cmd ? JSON.stringify(focused) : '';
     $('count').textContent = known ? count() + ' / 3' : '– / 3';
     $('gauges').innerHTML =
       gauge('Short', '5 saatlik kota', 'clock', 'short', '#7bf3ce', '#24c8b9') +
@@ -1036,16 +1437,20 @@
     drawSessions();
     drawStudio();
     updateTime();
-    if (cmd && !$('dialog').open && $('menu').hidden && document.activeElement === document.body) {
-      document
-        .querySelector('[data-cmd="' + cmd + '"]' + (slot ? '[data-slot="' + slot + '"]' : ''))
-        ?.focus({ preventScroll: true });
+    if (focusKey && !$('dialog').open && $('menu').hidden && document.activeElement === document.body) {
+      const target = [...document.querySelectorAll('[data-cmd]')].find((el) => JSON.stringify(el.dataset) === focusKey);
+      target?.focus({ preventScroll: true });
     }
   }
 
   let revision = 0;
   function setState(s) {
     if (!s) return;
+    if (s.StudioRoot !== state.StudioRoot) {
+      taskFilter = 'all';
+      taskQuery = '';
+      if ($('workList')) $('workList').scrollTop = 0;
+    }
     state = s;
     known = true;
     draw();
@@ -1173,6 +1578,7 @@
  <div id="dError" class="errorText" role="alert" hidden></div>
  ${ok ? `<div class="actions"><button class="subtle" data-cmd="close">Vazgeç</button><button class="${red ? 'danger' : 'primary'}" data-cmd="confirm">${esc(ok)}</button></div>` : ''}`;
     if (!d.open) d.showModal();
+    d.scrollTop = 0;
   }
   function closeDialog() {
     $('dialog').close();
@@ -1187,7 +1593,9 @@
     const board = state.Studio || {};
     const items = [];
     const add = (label, meta, run) => items.push({ label, meta, run });
+    if (currentRoute()) add('Hesap sırasını incele', 'Kota', explainRoute);
     if (!board.Blocked) add('Yeni görev ekle', 'N', () => studioNew());
+    if (state.Prefs.Recent?.length) add('Proje konuşmaları', 'Terminal', () => sessionList());
     if (root) {
       if (!board.Blocked && (board.Tasks || []).some((t) => t.Phase === 'sırada')) {
         add('Görev kuyruğunu başlat', 'Kuyruk', () => studioAction('studioRun', ''));
@@ -1198,9 +1606,12 @@
       add('Proje hafızası', 'Hafıza', () => projectMemory());
       add('Proje ayarları', 'Ayarlar', () => projectSettings());
       add('Disk temizliği', 'Temizle', () => studioClean());
+      add('Proje haritası', 'Dosyalar ve testler', () => projectMap());
+      add('Yerel tarayıcı testi', 'Akış', () => pageFlow());
     }
     add('Proje ve kullanım raporu', 'Rapor', () => studioReport());
     add('Sistem durumu (Doktor)', 'Tanı', () => studioDoctor());
+    add('Çevrimdışı geçiş provası', 'Kota ve oturum', () => runRehearsal());
     add('Kotaları yenile', 'Ctrl+R', () => refresh());
     add('Panel ayarları', 'Genel', () => settings());
     add('Son etkinlikler', 'Geçmiş', () => history());
@@ -1225,10 +1636,10 @@
     return items;
   }
   function renderPaletteList(query = '') {
-    const q = String(query || '').trim().toLowerCase();
+    const q = searchText(query).trim();
     const all = buildPaletteActions();
     paletteItems = q
-      ? all.filter((x) => (x.label + ' ' + x.meta).toLowerCase().includes(q))
+      ? all.filter((x) => searchText(x.label + ' ' + x.meta).includes(q))
       : all;
     if (paletteIdx >= paletteItems.length) paletteIdx = Math.max(0, paletteItems.length - 1);
     const list = $('paletteList');
@@ -1448,6 +1859,9 @@
         });
         break;
       }
+      case 'studioUnpause':
+        change(cmd, { Root: state.StudioRoot }, 'Duraklatma kaldırıldı. Görevler bekliyor.');
+        break;
       case 'studioPause':
         change(cmd, { Root: state.StudioRoot }, 'Kuyruk mevcut görevden sonra duracak.');
         break;
@@ -1503,12 +1917,14 @@
       }
       case 'studioFilter':
         taskFilter = b.dataset.filter || 'all';
+        if ($('workList')) $('workList').scrollTop = 0;
         drawStudio();
+        document.querySelector('.filterChip[aria-pressed="true"]')?.focus({ preventScroll: true });
         break;
       case 'studioPrune':
         modal(
           'Biten görevleri temizle',
-          '<p>Tamamlanan, başarısız, iptal edilen, geri alınan ve değişiklik üretmeyen görev kayıtları listeden silinecek. Sıradaki ve kesilen görevler korunur.</p>',
+          '<p>Tamamlanan, başarısız, iptal edilen, geri alınan ve değişiklik üretmeyen görev kayıtları listeden silinecek. Sıradaki ve kesilen görevler ile kaydedilmiş uzman çıktıları olan yarım işler korunur.</p>',
           'Temizle',
           async () => {
             closeDialog();
@@ -1516,6 +1932,15 @@
           },
           true,
         );
+        break;
+      case 'projectMap':
+        projectMap();
+        break;
+      case 'pageFlow':
+        pageFlow();
+        break;
+      case 'rehearse':
+        runRehearsal();
         break;
       case 'studioDoctor':
         studioDoctor();
@@ -1539,6 +1964,7 @@
       case 'studioBranchDelete':
       case 'studioRun':
       case 'studioCancel':
+      case 'studioResume':
       case 'studioRecheck':
       case 'studioRestore':
       case 'studioRetry':
@@ -1595,6 +2021,9 @@
             '</div>',
         );
         break;
+      case 'route':
+        explainRoute();
+        break;
       case 'refresh':
         refresh();
         break;
@@ -1602,6 +2031,41 @@
         $('sessions').focus({ preventScroll: true });
         $('sessions').scrollIntoView({ block: 'start' });
         break;
+      case 'sessionList':
+        sessionList();
+        break;
+      case 'copySession':
+        copySessionID(b);
+        break;
+      case 'sessionRecover': {
+        const Root = b.dataset.root, Text = b.dataset.id, BackupTime = Number(b.dataset.when);
+        modal('Konuşmayı yedekten geri yükle',
+          `<p>${esc(projectTitle(Root))} · ${esc(stamp(BackupTime))}</p><code class="confirmID">${esc(Text)}</code>
+          <p>Eksik konuşma dosyası geri yüklenecek ve mesaj göndermeden açılacak. Proje dosyaların değişmeyecek.</p>`,
+          'Geri yükle', () => {
+            closeDialog();
+            return change('recover', { Root, Text, BackupTime }, 'Konuşma geri yükleniyor…');
+          });
+        break;
+      }
+      case 'sessionInspect':
+      case 'sessionOpen': {
+        const Root = b.dataset.root, Text = b.dataset.id;
+        // An ordinary open must never send a prompt if the record changed
+        // from ready to pending while the dialog was on screen.
+        const inspect = b.dataset.pending !== '1';
+        const open = () => {
+          closeDialog();
+          return change('sessionOpen', { Root, Text, Value: inspect }, 'Konuşma açılıyor…');
+        };
+        if (b.dataset.pending === '1') {
+          modal('Yarım kalan konuşmayı sürdür',
+            `<p>${esc(projectTitle(Root))}</p><code class="confirmID">${esc(Text)}</code>
+            <p>Neon kayıtlı konuşmaya devam mesajı gönderecek. Model kotası kullanılır.</p>`,
+            'Sürdür', open);
+        } else open();
+        break;
+      }
       case 'backups':
         backups();
         break;
@@ -1618,7 +2082,7 @@
       case 'info':
         modal(
           'Kalan kota nasıl hesaplanır?',
-          `<p>Halkalar, seçilen model grubundaki bağlı hesapların kalan yüzde ortalamasını gösterir. Her hesaba eşit ağırlık verilir.</p><p>Bir hesabın beş saatlik veya haftalık kotası tükenirse otomatik geçiş açıkken sıradaki uygun hesaba geçilir. Tüm hesaplar doluysa yenilenme sonrasında <strong>neon devam</strong> ile çalışmayı sürdürebilirsin.</p><p class="hint">Model grubu seçimi yalnızca gösterilen kotaları değiştirir. Antigravity’de model seçmek için <strong>/model</strong> kullan.</p>`,
+          `<p>Halkalar, seçilen model grubundaki bağlı hesapların kalan yüzde ortalamasını gösterir. Her hesaba eşit ağırlık verilir.</p><p>Bir hesabın beş saatlik veya haftalık kotası tükenirse otomatik geçiş açıkken sıradaki uygun hesaba geçilir. Etkileşimli terminalde tüm uygun hesapların kotası dolduğunda Neon yenilenmeyi bekler. Beklemeden çıkarsan aynı klasörde <strong>neon devam</strong> ile sürdürebilirsin.</p><p class="hint">Model grubu seçimi gösterilen kotaları ve hesap sırasını değiştirir. Antigravity’de model seçmek için <strong>/model</strong> kullan.</p>`,
         );
         break;
       case 'gemini':
@@ -1733,7 +2197,10 @@
     if (e.target.id === 'taskSearch') {
       taskQuery = e.target.value;
       const list = $('workList');
-      if (list) list.innerHTML = renderWorkRows(state.Studio?.Tasks || [], state.Studio || {});
+      if (list) {
+        list.scrollTop = 0;
+        list.innerHTML = renderWorkRows(state.Studio?.Tasks || [], state.Studio || {});
+      }
     }
     if (e.target.id === 'paletteSearch') {
       paletteIdx = 0;

@@ -313,3 +313,21 @@ func TestQuotaAwareRouting(t *testing.T) {
 		t.Fatalf("expected highest quota slot 3, got %d", got)
 	}
 }
+
+func TestEndingAJobTwiceCannotStopTheNextSession(t *testing.T) {
+	a := testApp(t)
+	first, e := a.startJob("terminal", "first")
+	mustApply(t, e)
+	first()
+	second, e := a.startJob("terminal", "second")
+	mustApply(t, e)
+	defer second()
+	key := a.job.Key
+	first()
+	a.progress("tool", "second")
+	sessions, _, e := a.liveView()
+	mustApply(t, e)
+	if a.job.Key != key || len(sessions) != 1 || sessions[0].Key != key || sessions[0].Phase != "tool" {
+		t.Fatalf("stale end hid a live session: current=%q live=%d", a.job.Key, len(sessions))
+	}
+}

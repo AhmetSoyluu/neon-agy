@@ -34,6 +34,8 @@ type checkpoint struct {
 	Extension string
 	Paths     []string
 	Sandbox   bool
+	Plan      bool
+	NoRetry   bool
 }
 
 // Windows DPAPI binds each block to this Windows user. Keep the directory
@@ -139,7 +141,10 @@ func (a *App) backup(b Bookmark, sandbox bool) error {
 		return err
 	}
 	paths := changedPaths(a.cwd)
-	cp := checkpoint{RecoveryInfo: RecoveryInfo{ID: id, Model: b.Model, Project: a.cwd, When: time.Now().UnixMilli(), Changes: len(paths)}, Paths: paths, Extension: ext, Sandbox: sandbox}
+	cp := checkpoint{
+		RecoveryInfo: RecoveryInfo{ID: id, Model: b.Model, Project: a.cwd, When: time.Now().UnixMilli(), Changes: len(paths)},
+		Paths:        paths, Extension: ext, Sandbox: sandbox || b.Sandbox, Plan: b.Plan, NoRetry: b.NoRetry,
+	}
 	header, err := json.Marshal(cp)
 	if err != nil {
 		return err
@@ -170,9 +175,18 @@ func (a *App) backup(b Bookmark, sandbox bool) error {
 	if err = atomicWrite(filepath.Join(a.archiveDir(), id+".ncb"), out); err != nil {
 		return err
 	}
-	for i, entry := range a.recoveryList() {
-		if i >= keepArchives {
-			_ = os.Remove(filepath.Join(a.archiveDir(), entry.ID+".ncb"))
+	// Oldest eligible first. A terminal can wait for hours while other
+	// conversations rotate. Its last protected copy must survive that wait.
+	// Exceed the limit only while every remaining archive is protected.
+	entries := a.recoveryList()
+	excess := len(entries) - keepArchives
+	for i := len(entries) - 1; i >= 0 && excess > 0; i-- {
+		candidate := entries[i].ID
+		if candidate == id || conversationBusy(candidate) {
+			continue
+		}
+		if os.Remove(filepath.Join(a.archiveDir(), candidate+".ncb")) == nil {
+			excess--
 		}
 	}
 	return nil
@@ -245,13 +259,80 @@ func (a *App) printBackups() {
 	}
 }
 
+// A recovery hint is local to the selected folder. Read only the small
+// protected header here. The explicit recovery verifies the full body.
+func (a *App) backupTimeHere(id string) int64 {
+	if !conversationID.MatchString(id) || conversationBusy(id) {
+		return 0
+	}
+	cp, _, err := a.readBackup(id, false)
+	if err != nil || !sameLocalPath(a.cwd, cp.Project) || missingTarget(filepath.Join(a.data(1), "conversations"), cp.ID) != nil {
+		return 0
+	}
+	return cp.When
+}
+
+func missingTarget(dir, id string) error {
+	for _, ext := range []string{".db", ".pb"} {
+		path := filepath.Join(dir, id+ext)
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("mevcut konuşma dosyası korunuyor")
+		}
+		if err := checkSidecars(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Include unarchived bookmarks when checking a short selector. An ID
+// copied from the project list must never open a different conversation.
+func (a *App) recoveryID(id string) (string, error) {
+	if !shortConversationID.MatchString(id) {
+		return id, nil
+	}
+	prefix := strings.ToLower(id)
+	var match string
+	ambiguous := errors.New("birden fazla konuşma eşleşiyor. neon yedekler ile tam kimliği seçin")
+	for _, entry := range a.recoveryList() {
+		if strings.HasPrefix(entry.ID, prefix) && sameLocalPath(a.cwd, entry.Project) {
+			if match != "" && match != entry.ID {
+				return "", ambiguous
+			}
+			match = entry.ID
+		}
+	}
+	if match == "" {
+		return "", errors.New("bu klasörde eşleşen yedek bulunamadı")
+	}
+	history, err := a.readSessionFile()
+	if err == nil {
+		entries, err := history.sessions()
+		if err != nil {
+			return "", err
+		}
+		for _, entry := range entries {
+			key := strings.ToLower(entry.ID)
+			if strings.HasPrefix(key, prefix) && key != match {
+				return "", ambiguous
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return match, nil
+}
+
 func (a *App) launchRecovery(id string) error {
 	cp, _, err := a.readBackup(id, false)
 	if err != nil {
 		return err
 	}
-	if a.editing() {
-		return errors.New("hesap işlemi sürüyor")
+	if a.editing() || a.cfg.IDs == [slots]string{} {
+		return errors.New("Google hesap bağlantısını kontrol edin")
+	}
+	if conversationBusy(cp.ID) {
+		return errors.New("bu konuşma başka bir terminalde açık")
 	}
 	return a.child(cp.Project, false, "_project", "kurtar", cp.ID)
 }
@@ -259,11 +340,15 @@ func (a *App) launchRecovery(id string) error {
 // A newer original wins. Never overwrite, roll back or automatically
 // resubmit a prompt. Publish a missing file atomically, without replacement.
 func (a *App) recoverOptions(id string) (Options, error) {
+	id, err := a.recoveryID(id)
+	if err != nil {
+		return Options{}, err
+	}
 	cp, data, err := a.readBackup(id, true)
 	if err != nil {
 		return Options{}, err
 	}
-	if !strings.EqualFold(filepath.Clean(a.cwd), filepath.Clean(cp.Project)) {
+	if !sameLocalPath(a.cwd, cp.Project) {
 		return Options{}, fmt.Errorf("bu yedeği %q klasöründe açın", cp.Project)
 	}
 	var lease conversationLease
@@ -277,14 +362,8 @@ func (a *App) recoverOptions(id string) (Options, error) {
 			return Options{}, err
 		}
 		target := filepath.Join(dir, cp.ID+cp.Extension)
-		for _, ext := range []string{".db", ".pb"} {
-			path := filepath.Join(dir, cp.ID+ext)
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				return Options{}, errors.New("mevcut konuşma dosyası korunuyor")
-			}
-			if err := checkSidecars(path); err != nil {
-				return Options{}, err
-			}
+		if err := missingTarget(dir, cp.ID); err != nil {
+			return Options{}, err
 		}
 		tmp, e := os.CreateTemp(dir, ".neon-recover-*")
 		if e != nil {
@@ -296,13 +375,27 @@ func (a *App) recoverOptions(id string) (Options, error) {
 		if e = errors.Join(writeErr, closeErr); e != nil {
 			return Options{}, e
 		}
+		// Record the need for review before publishing an older copy. If
+		// the process stops after MoveFile, the next open must not submit
+		// a newer pending prompt against the restored, older conversation.
+		marker := Bookmark{ID: cp.ID, Model: cp.Model, Confirm: true, NeedsCheck: true,
+			Plan: cp.Plan, Sandbox: cp.Sandbox, NoRetry: cp.NoRetry}
+		if err := missingTarget(dir, cp.ID); err != nil {
+			return Options{}, err
+		}
+		if err := a.bookmark(marker); err != nil {
+			return Options{}, fmt.Errorf("inceleme kaydı oluşturulamadı: %w", err)
+		}
 		if e = windows.MoveFile(winText(tmp.Name()), winText(target)); e != nil {
 			return Options{}, e
 		}
 	}
-	o := Options{ID: cp.ID, Model: cp.Model, normalPermissions: true}
+	o := Options{ID: cp.ID, Model: cp.Model, normalPermissions: true, noRetry: cp.NoRetry, inspectOnly: true}
 	if cp.Sandbox {
 		o.Args = []string{"--sandbox"}
+	}
+	if cp.Plan {
+		o.Args = append(o.Args, "--mode", "plan")
 	}
 	fmt.Fprintln(os.Stderr, "  Neon • Konuşma açılıyor. Devam etmeden önce son adımları kontrol edin.")
 	for _, path := range cp.Paths {

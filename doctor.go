@@ -8,7 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 type doctorCheck struct {
@@ -30,29 +31,32 @@ type doctorFixResult struct {
 	Report  doctorReport `json:"report"`
 }
 
-func inspectHookFile(path string, spec []byte) (status, detail string) {
+func inspectHookFile(path string, spec []byte) (status, detail string, canRepair bool) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "ok", "hazır"
+		return "ok", "hazır", false
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
-		return "warn", "özel veya büyük dosya"
+		return "warn", "özel veya büyük dosya", false
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "warn", "okunamadı"
+		return "warn", "okunamadı", false
 	}
 	doc, ok := parseHookObject(raw)
 	if !ok {
-		return "warn", "geçersiz JSON (Neon kancası devre dışı)"
+		if json.Valid(raw) {
+			return "warn", "desteklenmeyen veya yinelenen anahtarlar var. Dosya korundu", false
+		}
+		return "warn", "geçersiz JSON (Neon kancası devre dışı)", true
 	}
 	if existing, has := doc[neonHookKey]; has {
 		if sameHookJSON(existing, spec) {
-			return "ok", "Neon kancası etkin"
+			return "ok", "Neon kancası etkin", false
 		}
-		return "warn", "çakışan neon-agy-stop anahtarı"
+		return "warn", "çakışan neon-agy-stop anahtarı", true
 	}
-	return "ok", "kullanıcı kancalarıyla uyumlu"
+	return "ok", "kullanıcı kancalarıyla uyumlu", false
 }
 
 func findOptionalTool(privatePath string, names ...string) bool {
@@ -70,6 +74,64 @@ func findOptionalTool(privatePath string, names ...string) bool {
 }
 
 // Read-only health check with zero network requests and no emails or secrets.
+// Diagnose without prepare(), account queries or opening conversation
+// contents. The first profile is always the storage anchor, even if the
+// user has disconnected its account and uses only slots two and three.
+func (a *App) handoffCheck() doctorCheck {
+	row := doctorCheck{ID: "handoff", Label: "Konuşma geçişi", Status: "info"}
+	seen := make(map[string]int)
+	for i, id := range a.cfg.IDs {
+		if id == "" {
+			continue
+		}
+		if other, ok := seen[id]; ok {
+			row.Status = "error"
+			row.Detail = fmt.Sprintf("Hesap %d ve Hesap %d aynı kayda bağlı. Hesap bağlantılarını kontrol edin.", other, i+1)
+			return row
+		}
+		seen[id] = i + 1
+	}
+	if len(seen) < 2 {
+		row.Detail = "Hesaplar arası geçiş için en az iki farklı hesap bağlayın."
+		return row
+	}
+	var missing, conflicting []string
+	for n := 2; n <= slots; n++ {
+		if a.cfg.IDs[n-1] == "" {
+			continue
+		}
+		for _, folder := range sharedCLIData {
+			label := fmt.Sprintf("Hesap %d · %s", n, folder.label)
+			source, srcErr := os.Stat(filepath.Join(a.data(1), folder.name))
+			dst := filepath.Join(a.data(n), folder.name)
+			target, dstErr := os.Stat(dst)
+			if srcErr == nil && dstErr == nil && source.IsDir() && target.IsDir() && os.SameFile(source, target) {
+				continue
+			}
+			// Distinguish a missing junction that prepare can create from
+			// a broken junction or a separate data folder it must preserve.
+			if _, e := os.Lstat(dst); errors.Is(e, os.ErrNotExist) &&
+				(errors.Is(srcErr, os.ErrNotExist) || srcErr == nil && source.IsDir()) {
+				missing = append(missing, label)
+			} else {
+				conflicting = append(conflicting, label)
+			}
+		}
+	}
+	switch {
+	case len(conflicting) > 0:
+		row.Status = "error"
+		row.Detail = strings.Join(conflicting, ", ") + " için ortak klasör doğrulanamadı. Mevcut dosyalar korundu."
+	case len(missing) > 0:
+		row.Status = "warn"
+		row.Detail = strings.Join(missing, ", ") + " bağlantısı eksik. Hesapları yenileyin ve yeniden kontrol edin."
+	default:
+		row.Status = "ok"
+		row.Detail = fmt.Sprintf("%d hesap aynı konuşma, bağlam ve medya klasörlerini kullanıyor.", len(seen))
+	}
+	return row
+}
+
 func (a *App) diagnose() doctorReport {
 	var checks []doctorCheck
 	add := func(id, label, status, detail, fix string) {
@@ -121,6 +183,8 @@ func (a *App) diagnose() doctorReport {
 		add("accounts", "Hesaplar", "ok", fmt.Sprintf("%d/3 bağlı • etkin Hesap %d • %s", bound, a.cfg.Active, mode), "")
 	}
 
+	checks = append(checks, a.handoffCheck())
+
 	// 4. hooks.json health across all 3 slots
 	spec, _ := json.Marshal(neonHookSpec())
 	hookStatus := "ok"
@@ -128,9 +192,11 @@ func (a *App) diagnose() doctorReport {
 	var hookParts []string
 	for n := 1; n <= slots; n++ {
 		p := filepath.Join(a.home(n), ".gemini", "config", "hooks.json")
-		st, detail := inspectHookFile(p, spec)
+		st, detail, canRepair := inspectHookFile(p, spec)
 		if st == "warn" {
 			hookStatus = "warn"
+		}
+		if canRepair {
 			hookFix = "hooks"
 		}
 		hookParts = append(hookParts, fmt.Sprintf("H%d: %s", n, detail))
@@ -264,59 +330,87 @@ func (a *App) diagnose() doctorReport {
 	return doctorReport{Version: currentVersion, Ready: ready, Checks: checks}
 }
 
-// Safely repair corrupt or conflicting Neon hook entries without losing user hooks.
-// Invalid JSON files are backed up to hooks.json.<timestamp>.bak before clearing.
+// Back up the exact original before changing either malformed JSON or a
+// conflicting key. Temp-file creation is exclusive even within one second.
+func backupHooks(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "hooks.json.*.bak")
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	syncErr := f.Sync()
+	if err := errors.Join(writeErr, syncErr, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return nil
+}
+
+func (a *App) repairHook(n int, spec []byte) (bool, error) {
+	unlock, err := a.guard(hookEditBase + uint32(n))
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	path := filepath.Join(a.config(n), "hooks.json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
+		return false, errors.New("hooks.json güvenle düzenlenemiyor")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	doc, rest, valid := parseHookFields(raw)
+	if valid {
+		value, found := doc[neonHookKey]
+		if !found || sameHookJSON(value, spec) {
+			return false, nil
+		}
+		if len(doc) == 1 {
+			rest = nil
+		}
+	} else if json.Valid(raw) {
+		// Valid JSON with repeated keys or a different root format
+		// belongs to the user. Never treat it as a corrupt file.
+		return false, errors.New("hooks.json yapısı belirsiz, dosya değiştirilmedi")
+	}
+	last, err := a.rangeLock(hookUserBase+uint32(n), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if err != nil {
+		return false, errors.New("kancalar kullanımda. Oturumlar kapandığında yeniden deneyin")
+	}
+	defer last()
+	if err := backupHooks(path, raw); err != nil {
+		return false, fmt.Errorf("yedek alınamadı: %w", err)
+	}
+	if err := updateHookFile(path, raw, rest); err != nil {
+		return false, err
+	}
+	_ = os.Remove(a.hookMergedPath(n))
+	return true, nil
+}
+
 func (a *App) repairHooks() (int, error) {
 	spec, _ := json.Marshal(neonHookSpec())
-	repaired := 0
+	count := 0
 	for n := 1; n <= slots; n++ {
-		unlock, err := a.guard(hookEditBase + uint32(n))
+		// A profile with a manual-only warning must not block a safe
+		// fix for another. repairHook checks again under the edit lock.
+		if _, _, repairable := inspectHookFile(filepath.Join(a.config(n), "hooks.json"), spec); !repairable {
+			continue
+		}
+		changed, err := a.repairHook(n, spec)
 		if err != nil {
-			return repaired, err
+			return count, fmt.Errorf("Hesap %d • %w", n, err)
 		}
-		p := filepath.Join(a.home(n), ".gemini", "config", "hooks.json")
-		flagPath := a.hookMergedPath(n)
-		info, statErr := os.Lstat(p)
-		if errors.Is(statErr, os.ErrNotExist) {
-			if os.Remove(flagPath) == nil {
-				repaired++
-			}
-			unlock()
-			continue
+		if changed {
+			count++
 		}
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
-			unlock()
-			continue
-		}
-		raw, readErr := os.ReadFile(p)
-		if readErr != nil {
-			unlock()
-			continue
-		}
-		doc, ok := parseHookObject(raw)
-		if !ok {
-			bak := fmt.Sprintf("%s.%s.bak", p, time.Now().Format("20060102-150405"))
-			if atomicWrite(bak, raw) == nil && os.Remove(p) == nil {
-				_ = os.Remove(flagPath)
-				repaired++
-			}
-			unlock()
-			continue
-		}
-		if existing, has := doc[neonHookKey]; has && !sameHookJSON(existing, spec) {
-			delete(doc, neonHookKey)
-			_ = os.Remove(flagPath)
-			if len(doc) == 0 {
-				if os.Remove(p) == nil {
-					repaired++
-				}
-			} else if merged, mErr := json.MarshalIndent(doc, "", "  "); mErr == nil && atomicWrite(p, merged) == nil {
-				repaired++
-			}
-		}
-		unlock()
 	}
-	return repaired, nil
+	return count, nil
 }
 
 func (a *App) doctorFix(target string) (doctorFixResult, error) {
@@ -375,7 +469,11 @@ func (a *App) doctorCommand(args []string) error {
 	}
 	var actions []string
 	var rep doctorReport
+	profileErr := a.load()
 	if doFix {
+		if profileErr != nil {
+			return profileErr
+		}
 		res, err := a.doctorFix("all")
 		if err != nil {
 			return err
@@ -383,7 +481,24 @@ func (a *App) doctorCommand(args []string) error {
 		actions = res.Actions
 		rep = res.Report
 	} else {
+		// Never infer account status from partially decoded settings.
+		if profileErr != nil {
+			a.cfg = Config{Active: 1}
+		}
 		rep = a.diagnose()
+		if profileErr != nil {
+			rep.Ready = false
+			for i := range rep.Checks {
+				check := &rep.Checks[i]
+				switch check.ID {
+				case "accounts":
+					check.Status, check.Detail = "error", "profiles.json okunamadı. Hesap ayarları değiştirilmedi"
+				case "handoff":
+					check.Status, check.Detail = "info", "Hesap ayarları okunamadığı için geçiş denetlenemedi"
+				}
+				check.Fix = ""
+			}
+		}
 	}
 	if asJSON {
 		var payload any = rep

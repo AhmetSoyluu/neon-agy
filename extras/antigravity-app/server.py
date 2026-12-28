@@ -21,7 +21,7 @@ MIME = "text/html;profile=mcp-app"
 AG_UI = "com.google.antigravity/ui"
 MCP_UI = "io.modelcontextprotocol/ui"
 MODEL = "gemini-4-neon-high"
-VERSION = "4.4.0"
+VERSION = "5.0.0"
 MODEL_RE = re.compile(r"^gemini-[a-z0-9.-]{1,80}$")
 TASK_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$")
 MAX_BYTES = 1024 * 1024
@@ -29,6 +29,9 @@ MAX_ANSWER = 64000
 MEDIA = {".mp4", ".mov", ".webm", ".mkv", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".avi"}
 HOSTS = {"youtube.com", "www.youtube.com", "youtu.be", "www.youtu.be", "m.youtube.com",
          "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"}
+
+
+QUEUE_PAGE_SIZE = 8
 
 
 class ToolError(Exception):
@@ -91,6 +94,7 @@ TOOLS = [
           "action": {"type": "string", "enum": ["status", "add", "move", "edit"]},
           "id": {"type": "string", "pattern": "^[0-9]{8}-[0-9]{6}-[0-9a-f]{10}$"},
           "direction": {"type": "string", "enum": ["one", "sonraya", "basa", "sona"]},
+          "page": {"type": "integer", "minimum": 1, "maximum": 150},
           "task": {"type": "string", "minLength": 1, "maxLength": 6000},
           "agents": {"type": "integer", "minimum": 0, "maximum": 3},
           "branch": {"type": "boolean"}},
@@ -117,7 +121,7 @@ def checked(name, args):
                 raise ToolError("Geçersiz metin alanı.")
         elif s["type"] == "integer":
             if type(value) is not int or not s["minimum"] <= value <= s["maximum"]:
-                raise ToolError("Geçersiz zaman aralığı.")
+                raise ToolError("Geçersiz sayı." if key in ("page", "agents") else "Geçersiz zaman aralığı.")
         elif type(value) is not bool:
             raise ToolError("Gönderme tercihi açıkça belirtilmeli.")
 
@@ -181,6 +185,8 @@ def status_data(raw, busy, model=MODEL):
     for acc in raw["accounts"]:
         def fmt(key):
             s = str(acc.get(key, "")).strip()
+            if s in ("<%1", "<1%"):
+                return "<1%"
             m = re.fullmatch(r"%?(\d{1,3})%?", s)
             return m[1] + "%" if m and int(m[1]) <= 100 else "—"
         accounts.append(dict(slot=acc["Slot"], ready=acc["Ready"], empty=acc["Empty"],
@@ -220,6 +226,8 @@ def failure(text):
         return "Geçerli bir yerel Git projesi seçin."
     if "otomasyon kapalı" in error:
         return "Bu projede otomasyon kapalı."
+    if "hesap işlemi" in error:
+        return "Bir hesap işlemi sürüyor. İşlem bitince tekrar deneyin."
     if "oturumu açık" in error or "oturumu a" in error:
         return "Başka bir Neon oturumu açık. Bitmesini bekleyip tekrar deneyin."
     if "kota" in error:
@@ -336,25 +344,45 @@ class Neon:
             [text] = self.mcp_batch([("neon_queue_edit", payload)])
             return {"project": project, "id": tid, "message": text}
         [listing] = self.mcp_batch([("neon_status", {"project": project})])
-        if listing.strip() == "Görev yok":
-            return {"project": project, "tasks": []}
-        ids = []
-        for line in listing.splitlines():
-            head = line.split("•", 1)[0].strip()
-            if TASK_ID_RE.fullmatch(head):
-                ids.append(head)
-        ids = ids[-8:]
-        if not ids:
-            return {"project": project, "tasks": []}
-        raw_details = self.mcp_batch([("neon_task_detail", {"project": project, "id": tid}) for tid in ids])
+        queued, recent = [], []
+        phases = {}
+        changed = "Kuyruk değişti veya okunamadı. Durumu gör ile yenileyin."
+        if listing.strip() != "Görev yok":
+            for line in listing.splitlines():
+                if not line.strip():
+                    continue
+                head, _, phase = line.partition("•")
+                tid, phase = head.strip(), phase.strip()
+                if not TASK_ID_RE.fullmatch(tid) or not phase or tid in phases:
+                    raise ToolError(changed)
+                phases[tid] = phase
+                (queued if phase == "sırada" else recent).append(tid)
+        # Keep execution order for pending work. Fetch details only for the
+        # visible page, including the job just moved across a page boundary.
+        ids = queued + list(reversed(recent))
+        pages = max(1, (len(ids) + QUEUE_PAGE_SIZE - 1) // QUEUE_PAGE_SIZE)
+        page = min(args.get("page", 1), pages)
+        selected = args.get("id")
+        if selected in phases:
+            page = ids.index(selected) // QUEUE_PAGE_SIZE + 1
+        start = (page - 1) * QUEUE_PAGE_SIZE
+        visible = ids[start:start + QUEUE_PAGE_SIZE]
         details = []
-        for raw in raw_details:
-            try:
-                details.append(json.loads(raw))
-            except ValueError:
-                continue
-        details.reverse()
-        return {"project": project, "tasks": details}
+        if visible:
+            raw = self.mcp_batch([("neon_task_detail", {"project": project, "id": tid}) for tid in visible])
+            if len(raw) != len(visible):
+                raise ToolError(changed)
+            for position, (tid, text) in enumerate(zip(visible, raw), start=start + 1):
+                try:
+                    item = json.loads(text)
+                except ValueError:
+                    raise ToolError(changed) from None
+                if not isinstance(item, dict) or item.get("id") != tid or item.get("phase") != phases[tid]:
+                    raise ToolError(changed)
+                if phases[tid] == "sırada":
+                    item["position"] = position
+                details.append(item)
+        return {"project": project, "tasks": details, "page": page, "pages": pages, "total": len(ids)}
 
     def release(self, key):
         tmp = self.sessions.pop(key)

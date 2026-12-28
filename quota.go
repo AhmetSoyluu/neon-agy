@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -87,6 +89,9 @@ func parseUsage(data []byte, model string) (Quota, error) {
 }
 func (a *App) quota(n int, model string) (Quota, error) {
 	out, err := a.query(n, "usage", "--json")
+	if errors.Is(err, context.Canceled) {
+		return Quota{}, err
+	}
 	if err != nil {
 		return Quota{}, errors.New("kota sorgulanamadı")
 	}
@@ -95,33 +100,46 @@ func (a *App) quota(n int, model string) (Quota, error) {
 
 func (q Quota) exhausted() (bool, time.Time) {
 	var reset time.Time
-	hit, unknown := false, false
+	hit := false
 	for _, b := range []*Bucket{q.Short, q.Weekly} {
 		if b == nil || b.Disabled || b.Fraction == nil || *b.Fraction > 0 {
 			continue
 		}
 		hit = true
 		t, e := time.Parse(time.RFC3339, b.Reset)
-		if e != nil {
-			unknown = true
-		} else if t.After(reset) {
+		// A missing reset for one exhausted limit must not discard a
+		// later known lower bound from the other limit.
+		if e == nil && t.After(reset) {
 			reset = t
 		}
 	}
-	if unknown {
-		reset = time.Time{}
-	}
 	return hit, reset
 }
-func pct(b *Bucket) string {
+
+// Keep the existing whole-percentage wire format for ordinary readings,
+// but never turn a positive trace into a false exhaustion signal.
+func quotaPct(b *Bucket) *float64 {
 	if b == nil || b.Fraction == nil || b.Disabled {
-		return "  —  "
+		return nil
 	}
 	x := *b.Fraction * 100
+	if x >= 1 {
+		x = math.Round(x)
+	}
+	return &x
+}
+
+func pct(b *Bucket) string { return displayPct(quotaPct(b)) }
+
+func displayPct(value *float64) string {
+	if value == nil {
+		return "  —  "
+	}
+	x := *value
 	if x > 0 && x < 1 {
 		return " <%1 "
 	}
-	return fmt.Sprintf("%-5s", fmt.Sprintf("%%%.0f", math.Round(x)))
+	return fmt.Sprintf("%-5s", fmt.Sprintf("%%%.0f", x))
 }
 func until(t time.Time) string {
 	if t.IsZero() {
@@ -163,7 +181,7 @@ func average(list []Account, short bool) *Bucket {
 		total += *b.Fraction
 		count++
 	}
-	if count < 2 {
+	if count == 0 {
 		return nil
 	}
 	total /= count
@@ -180,12 +198,66 @@ func (a *App) accountsForModel(model string) [slots]Account {
 	return list
 }
 
+type quotaSummary struct {
+	Bound     int      `json:"bound"`
+	Verified  int      `json:"verified"`
+	Positive  int      `json:"positive"`
+	Exhausted int      `json:"exhausted"`
+	Unknown   int      `json:"unknown"`
+	ShortPct  *float64 `json:"short_pct,omitempty"`
+	WeeklyPct *float64 `json:"weekly_pct,omitempty"`
+}
+
+// Combine independent time windows only when every linked account was
+// measured. A missing login is unknown, never zero or a smaller denominator.
+func (a *App) quotaSummary(list [slots]Account) quotaSummary {
+	var s quotaSummary
+	bound := make([]Account, 0, slots)
+	for i, id := range a.cfg.IDs {
+		if id == "" {
+			continue
+		}
+		r := list[i]
+		bound = append(bound, r)
+		s.Bound++
+		if r.err != nil {
+			continue
+		}
+		s.Verified++
+		if r.usageErr != nil {
+			continue
+		}
+		if empty, _ := r.q.exhausted(); empty {
+			s.Exhausted++
+		} else if r.q.confirmedPositive() {
+			s.Positive++
+		}
+	}
+	s.Unknown = s.Bound - s.Positive - s.Exhausted
+	if s.Verified == s.Bound {
+		s.ShortPct = quotaPct(average(bound, true))
+		s.WeeklyPct = quotaPct(average(bound, false))
+	}
+	return s
+}
+
+func (a *App) statusCommand(args []string) error {
+	model, asJSON, _, err := quotaArgs(args, false)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(a.quotaReport(model, a.inspect))
+	}
+	return a.status(model)
+}
+
 func (a *App) status(model string) error {
 	list := a.accountsForModel(model)
 	fmt.Printf("\n  NEON    /    Antigravity CLI    •    %s\n\n", map[string]string{"gemini": "Gemini", "3p": "Claude ve GPT"}[group(model)])
 	fmt.Println("     Hesap                       5 saat   Haftalık   Durum")
 	fmt.Println("  ────────────────────────────────────────────────────────────────────")
-	ready := 0
+	summary := a.quotaSummary(list)
 	for _, s := range list {
 		mark := " "
 		if a.cfg.Active == s.slot {
@@ -195,7 +267,6 @@ func (a *App) status(model string) error {
 			fmt.Printf("  %s  %d   %s\n", mark, s.slot, s.err)
 			continue
 		}
-		ready++
 		msg := "Hazır"
 		if s.usageErr != nil {
 			msg = "Kota bilgisi alınamadı"
@@ -206,11 +277,15 @@ func (a *App) status(model string) error {
 		}
 		fmt.Printf("  %s  %d   %-22s  %s     %s    %s\n", mark, s.slot, mask(s.name), pct(s.q.Short), pct(s.q.Weekly), msg)
 	}
-	if short, weekly := average(list[:], true), average(list[:], false); short != nil && weekly != nil {
+	if summary.Bound >= 2 {
 		fmt.Println("  ────────────────────────────────────────────────────────────────────")
-		fmt.Printf("         %-22s  %s     %s    %d hesap\n", "Kalan kota ortalaması", pct(short), pct(weekly), ready)
+		fmt.Printf("         %-22s  %s     %s    %d hesap\n", "Kalan kota ortalaması", displayPct(summary.ShortPct), displayPct(summary.WeeklyPct), summary.Bound)
 	}
-	fmt.Printf("\n  %d/3 hesap bağlı  •  › son seçilen hesap  •  Yüzdeler kalan kotayı gösterir.\n", ready)
+	fmt.Printf("\n  %d/3 hesap bağlı  •  %d doğrulandı  •  › son seçilen hesap\n", summary.Bound, summary.Verified)
+	if summary.Bound > 0 {
+		fmt.Printf("  %d hesapta kota var  •  %d dolu  •  %d belirsiz\n", summary.Positive, summary.Exhausted, summary.Unknown)
+		fmt.Println("  Yüzdeler kalan kotayı gösterir. Eksik ölçüm varsa o dönemin ortalaması gösterilmez.")
+	}
 	if a.cfg.IDs[0] == "" || a.cfg.IDs[1] == "" {
 		fmt.Println("  İlk iki hesabı bağlamak için neon kur komutunu çalıştırın.")
 	}
@@ -234,6 +309,10 @@ func quotaError(message string, confirmed bool) bool {
 	return quotaPattern.MatchString(message) || (confirmed && ambiguousPattern.MatchString(message))
 }
 
+// A quota stop can arrive before the status endpoint includes a reset.
+// The in-process scheduler and the shared hub must agree on the next probe.
+const estimatedCooldown = 90 * time.Second
+
 type Pool struct {
 	start, only           int
 	sharedEmpty, balanced bool
@@ -252,7 +331,7 @@ func (p *Pool) remember(n int, until time.Time) {
 	if p.known[n-1] {
 		p.reset[n-1] = until
 	} else {
-		p.reset[n-1] = now.Add(5 * time.Hour)
+		p.reset[n-1] = now.Add(estimatedCooldown)
 	}
 }
 

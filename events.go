@@ -16,9 +16,10 @@ import (
 )
 
 type Event struct {
-	ID    string `json:"conversation_id"`
-	State string `json:"agent_state"`
-	Model struct {
+	Observed int64  `json:"observed,omitempty"`
+	ID       string `json:"conversation_id"`
+	State    string `json:"agent_state"`
+	Model    struct {
 		ID      string
 		Display string `json:"display_name"`
 	}
@@ -97,10 +98,12 @@ func helper(action string) {
 			}
 		}
 	case "_status":
+		observed := time.Now().UnixNano()
 		var e Event
 		if json.NewDecoder(io.LimitReader(os.Stdin, 2<<20)).Decode(&e) != nil {
 			return
 		}
+		e.Observed = observed
 		data, _ = json.Marshal(e)
 		fmt.Printf("Neon  /  Hesap %s/3", os.Getenv("NEON_AGY_SLOT"))
 	default:
@@ -144,7 +147,7 @@ func (a *App) trustedHere(n int) bool {
 		return false
 	}
 	for _, p := range cfg.TrustedWorkspaces {
-		if filepath.IsAbs(p) && strings.EqualFold(filepath.Clean(p), filepath.Clean(a.cwd)) {
+		if filepath.IsAbs(p) && sameLocalPath(p, a.cwd) {
 			return true
 		}
 	}
@@ -166,17 +169,85 @@ func hookData() []byte {
 	return data
 }
 
-func parseHookObject(raw []byte) (map[string]json.RawMessage, bool) {
+// Decode object members once, preserving all original byte ranges.
+// Map unmarshalling alone would silently discard duplicate user hooks.
+func parseHookFields(raw []byte) (map[string]json.RawMessage, []byte, bool) {
+	if !json.Valid(raw) {
+		return nil, nil, false
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	var doc map[string]json.RawMessage
-	if dec.Decode(&doc) != nil || doc == nil {
-		return nil, false
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, nil, false
 	}
-	var extra any
-	if dec.Decode(&extra) != io.EOF {
-		return nil, false
+	doc := make(map[string]json.RawMessage)
+	var stripped []byte
+	for dec.More() {
+		start := int(dec.InputOffset())
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || doc[name] != nil {
+			return nil, nil, false
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, nil, false
+		}
+		if name == neonHookKey {
+			end := int(dec.InputOffset())
+			// For a later field, start already points to its preceding
+			// comma. The first field instead owns its following comma.
+			if len(doc) == 0 {
+				if comma := bytes.IndexByte(raw[end:], ','); comma >= 0 {
+					end += comma + 1
+				}
+			}
+			stripped = make([]byte, 0, len(raw)-(end-start))
+			stripped = append(stripped, raw[:start]...)
+			stripped = append(stripped, raw[end:]...)
+			if !json.Valid(stripped) {
+				return nil, nil, false
+			}
+		}
+		doc[name] = value
 	}
-	return doc, true
+	return doc, stripped, true
+}
+
+func parseHookObject(raw []byte) (map[string]json.RawMessage, bool) {
+	doc, _, ok := parseHookFields(raw)
+	return doc, ok
+}
+
+func addHookField(raw, spec []byte, hasOther bool) []byte {
+	pos := bytes.IndexByte(raw, '{') + 1
+	result := make([]byte, 0, len(raw)+len(spec)+32)
+	result = append(result, raw[:pos]...)
+	result = append(result, '"')
+	result = append(result, neonHookKey...)
+	result = append(result, '"', ':')
+	result = append(result, spec...)
+	if hasOther {
+		result = append(result, ',')
+	}
+	return append(result, raw[pos:]...)
+}
+
+// Other editors do not use the Neon lock. Check the exact bytes again
+// immediately before replacing or removing a user's configuration.
+func updateHookFile(path string, before, after []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(before)) {
+		return errors.New("hooks.json değişti, işlem durduruldu")
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, current) {
+		return errors.New("hooks.json değişti, işlem durduruldu")
+	}
+	if after == nil {
+		return os.Remove(path)
+	}
+	return writeTempAndRename(path, after, false)
 }
 
 func sameHookJSON(a, b []byte) bool {
@@ -212,15 +283,21 @@ func (a *App) installHook(n int) (func(), bool) {
 	specBytes, _ := json.Marshal(neonHookSpec())
 	info, statErr := os.Lstat(path)
 	if errors.Is(statErr, os.ErrNotExist) {
-		_ = os.Remove(flagPath)
+		// A matching key may already belong to the user. Only clean
+		// files or fields we can positively identify as Neon-owned.
+		if atomicWrite(flagPath, []byte("created")) != nil {
+			return noop, false
+		}
 		data := hookData()
 		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if openErr != nil {
+			_ = os.Remove(flagPath)
 			return noop, false
 		}
 		_, err = f.Write(data)
 		closeErr := f.Close()
 		if err != nil || closeErr != nil {
+			_ = os.Remove(flagPath)
 			return noop, false
 		}
 	} else if statErr == nil && info.Mode().IsRegular() && info.Size() <= 512<<10 {
@@ -237,12 +314,11 @@ func (a *App) installHook(n int) (func(), bool) {
 				return noop, false
 			}
 		} else {
-			if atomicWrite(flagPath, []byte("1")) != nil {
+			merged := addHookField(old, specBytes, len(doc) > 0)
+			if len(merged) > 512<<10 || !json.Valid(merged) || atomicWrite(flagPath, []byte("1")) != nil {
 				return noop, false
 			}
-			doc[neonHookKey] = specBytes
-			merged, mErr := json.MarshalIndent(doc, "", "  ")
-			if mErr != nil || atomicWrite(path, merged) != nil {
+			if updateHookFile(path, old, merged) != nil {
 				_ = os.Remove(flagPath)
 				return noop, false
 			}
@@ -268,35 +344,35 @@ func (a *App) installHook(n int) (func(), bool) {
 			return
 		}
 		defer last()
+		flagInfo, err := os.Lstat(flagPath)
+		if err != nil || !flagInfo.Mode().IsRegular() || flagInfo.Size() > 16 {
+			return
+		}
+		flag, err := os.ReadFile(flagPath)
+		if err != nil || string(flag) != "1" && string(flag) != "created" {
+			return
+		}
 		curInfo, err := os.Lstat(path)
-		if err != nil || !curInfo.Mode().IsRegular() {
-			_ = os.Remove(flagPath)
+		if err != nil || !curInfo.Mode().IsRegular() || curInfo.Size() > 512<<10 {
+			if errors.Is(err, os.ErrNotExist) {
+				_ = os.Remove(flagPath)
+			}
 			return
 		}
 		current, err := os.ReadFile(path)
 		if err != nil {
+			return
+		}
+		doc, rest, ok := parseHookFields(current)
+		if !ok || !sameHookJSON(doc[neonHookKey], specBytes) {
 			_ = os.Remove(flagPath)
 			return
 		}
-		doc, ok := parseHookObject(current)
-		if !ok {
+		if len(doc) == 1 && string(flag) == "created" {
+			rest = nil
+		}
+		if updateHookFile(path, current, rest) == nil {
 			_ = os.Remove(flagPath)
-			return
-		}
-		existing, has := doc[neonHookKey]
-		if !has || !sameHookJSON(existing, specBytes) {
-			_ = os.Remove(flagPath)
-			return
-		}
-		delete(doc, neonHookKey)
-		_, flagErr := os.Lstat(flagPath)
-		_ = os.Remove(flagPath)
-		if len(doc) == 0 && errors.Is(flagErr, os.ErrNotExist) {
-			_ = os.Remove(path)
-			return
-		}
-		if restored, mErr := json.MarshalIndent(doc, "", "  "); mErr == nil {
-			_ = atomicWrite(path, restored)
 		}
 	}, true
 }

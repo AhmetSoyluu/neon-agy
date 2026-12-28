@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch]$Update, [switch]$NoShortcut, [switch]$NoPath, [switch]$ClaudeCode,
-      [switch]$YouTube, [switch]$CliOnly)
+      [switch]$YouTube, [switch]$CliOnly, [switch]$KeepServices)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Neon requires Windows.' }
@@ -44,11 +44,121 @@ function Install-NeonYouTubeReader {
     }
 }
 
+function Install-NeonPayload([string]$From, [string]$To, [Collections.IDictionary]$Files) {
+    # Same-volume staging lets Windows publish a complete file even when an
+    # older executable remains mapped by an existing MCP server.
+    $stageName = '.neon-update-' + [guid]::NewGuid().ToString('N')
+    $stage = Join-Path $To $stageName
+    if (Test-Path -LiteralPath $stage) { throw 'Unexpected staging directory.' }
+    [void][IO.Directory]::CreateDirectory($stage)
+    $retain = $false
+    $applied = [Collections.Stack]::new()
+    try {
+        $plan = foreach ($name in $Files.Keys) {
+            $sourcePath = Join-Path $From $name
+            $destName = $Files[$name]
+            $dest = Join-Path $To $destName
+            $newFile = Join-Path $stage $destName
+            $hash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+            $oldHash = ''
+            if (Test-Path -LiteralPath $dest) {
+                $invalid = [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory
+                if (!$Update -or ([IO.File]::GetAttributes($dest) -band $invalid)) {
+                    throw "Cannot replace $dest."
+                }
+                $oldHash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+                if ($oldHash -eq $hash) { continue }
+            }
+            [IO.File]::Copy($sourcePath, $newFile)
+            if ((Get-FileHash -LiteralPath $newFile).Hash -ne $hash) { throw "Copy verification failed: $sourcePath" }
+            [pscustomobject]@{
+                Source = $newFile
+                Destination = $dest
+                Backup = Join-Path $stage ($destName + '.previous')
+                Before = $oldHash
+                After = $hash
+            }
+        }
+        try {
+            foreach ($step in $plan) {
+                if ($step.Before) {
+                    if ((Get-FileHash -LiteralPath $step.Destination).Hash -ne $step.Before) {
+                        throw "Installed file changed during staging: $($step.Destination)"
+                    }
+                    [IO.File]::Replace($step.Source, $step.Destination, $step.Backup)
+                } else {
+                    [IO.File]::Move($step.Source, $step.Destination)
+                }
+                $applied.Push($step)
+                if ((Get-FileHash -LiteralPath $step.Destination).Hash -ne $step.After) {
+                    throw "Install verification failed: $($step.Destination)"
+                }
+            }
+        } catch {
+            $problem = $_
+            while ($applied.Count) {
+                $step = $applied.Pop()
+                try {
+                    if ($step.Before) {
+                        [IO.File]::Replace($step.Backup, $step.Destination, $step.Source)
+                    } else {
+                        [IO.File]::Move($step.Destination, $step.Source)
+                    }
+                } catch {
+                    $retain = $true
+                }
+            }
+            if ($retain) { throw "Rollback incomplete. The original files are retained in $stage. $problem" }
+            throw $problem
+        }
+        # Write a cleanup receipt only for a completed transaction. An
+        # incomplete rollback never receives one and is never auto-deleted.
+        $retired = @{}
+        foreach ($step in $plan) {
+            if (!$step.Before) { continue }
+            try { [IO.File]::Delete($step.Backup) }
+            catch {
+                $retain = $true
+                $retired[[IO.Path]::GetFileName($step.Backup)] = $step.Before
+            }
+        }
+        if ($retired.Count) {
+            $text = @{ version = 1; files = $retired } | ConvertTo-Json -Compress
+            $receipt = Join-Path $stage 'retired.json'
+            [IO.File]::WriteAllText("$receipt.tmp", $text, [Text.UTF8Encoding]::new($false))
+            [IO.File]::Move("$receipt.tmp", $receipt)
+            Write-Host 'Existing processes keep their loaded version. A later Neon startup will clean up released files.'
+        }
+    } finally {
+        if (!$retain) {
+            $actual = (Resolve-Path -LiteralPath $stage).ProviderPath
+            if ($actual -ne $stage -or [IO.Path]::GetDirectoryName($actual) -ne $To -or
+                [IO.Path]::GetFileName($actual) -ne $stageName -or
+                ([IO.File]::GetAttributes($actual) -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Installer directory identity changed. Cleanup refused.'
+            }
+            Remove-Item -LiteralPath $actual -Recurse -Force
+        }
+    }
+}
+
 $source = $PSScriptRoot
 if (Test-Path -LiteralPath (Join-Path $source 'build.ps1') -PathType Leaf) {
     $source = Join-Path $PSScriptRoot 'dist'
 }
-$target = Join-Path $env:USERPROFILE '.local\bin'
+if ($env:USERPROFILE -notmatch '^[a-zA-Z]:[\\/]' -or ![IO.Directory]::Exists($env:USERPROFILE)) {
+    throw 'USERPROFILE must be an absolute local profile directory.'
+}
+$target = (Resolve-Path -LiteralPath $env:USERPROFILE).ProviderPath
+foreach ($part in @('.local','bin')) {
+    $target = Join-Path $target $part
+    if (Test-Path -LiteralPath $target) {
+        $partInfo = Get-Item -LiteralPath $target -Force
+        if (!$partInfo.PSIsContainer -or ($partInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing redirected installation directory: $target"
+        }
+    }
+}
 $files = [ordered]@{
     'neon.exe' = 'neon.exe'
     'Neon Panel.exe' = 'Neon Panel.exe'
@@ -61,18 +171,28 @@ if ($CliOnly) {
 foreach ($name in $files.Keys) {
     $src = Join-Path $source $name
     $dest = Join-Path $target $files[$name]
-    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing $src. Extract the ZIP or run build.ps1 first." }
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or ([IO.File]::GetAttributes($src) -band [IO.FileAttributes]::ReparsePoint)) { throw "Missing $src. Extract the ZIP or run build.ps1 first." }
     if (Test-Path -LiteralPath $dest) {
         $item = Get-Item -LiteralPath $dest -Force
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unexpected destination: $dest" }
         if (-not $Update) { throw "File already exists: $dest. Use -Update only to replace your Neon installation." }
     }
 }
+if ($KeepServices -and !$Update) { throw '-KeepServices requires -Update.' }
 $open = Get-Process -Name 'neon','Neon Panel' -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -and (Split-Path -Parent $_.Path) -eq $target -and (-not $CliOnly -or $_.Name -eq 'neon')
+    $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq $target -and (-not $CliOnly -or $_.Name -eq 'neon')
 }
-if ($open -and $CliOnly) { throw 'Wait for the current Neon CLI operation to finish, then try again.' }
-if ($open) { throw 'Exit the Neon terminal, close the panel and use "neon simge kapat" before installing the update.' }
+foreach ($process in $open) {
+    if ($KeepServices) {
+        # Match only the full service invocation. Never close or make an
+        # exception for a coding terminal, visible panel or active job.
+        $details = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
+        $expected = if ($process.Name -eq 'neon') { 'mcp' } else { '--tray' }
+        $line = '^\s*(?:"[^"]+"|[^"\s]+)\s+"?' + [regex]::Escape($expected) + '"?\s*$'
+        if ($details.ExecutablePath -eq $process.Path -and $details.CommandLine -cmatch $line) { continue }
+    }
+    throw 'Close active Neon terminals and the panel. For background MCP and tray processes only, use -Update -KeepServices.'
+}
 
 $panel = Join-Path $target 'Neon Panel.exe'
 if (-not $NoShortcut) {
@@ -85,13 +205,13 @@ if (-not $NoShortcut) {
 }
 if ($YouTube) { Install-NeonYouTubeReader }
 [void][IO.Directory]::CreateDirectory($target)
-foreach ($name in $files.Keys) {
-    $src = Join-Path $source $name
-    $dest = Join-Path $target $files[$name]
-    if ($src -ne $dest) { Copy-Item -LiteralPath $src -Destination $dest -Force }
-    if ((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $src).Hash) {
-        throw "Copy verification failed: $dest"
-    }
+$target = (Resolve-Path -LiteralPath $target).ProviderPath
+$lockFile = Join-Path $target '.neon-install.lock'
+$lock = [IO.FileStream]::new($lockFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+try {
+    Install-NeonPayload -From $source -To $target -Files $files
+} finally {
+    $lock.Dispose()
 }
 if (-not $NoShortcut) {
     $shortcut.TargetPath = $panel

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,10 @@ import (
 const slots = 3
 
 type App struct {
+	// Only the terminal's own instance uses this extra cancellation
+	// source while no agy process has the keyboard.
+	probeCtx                   context.Context
+	turnLog                    io.Writer
 	flow                       *automation
 	planAgents                 int
 	branchMode                 bool
@@ -41,11 +46,15 @@ type Config struct {
 }
 
 func openApp() (*App, error) {
+	return openEnvironment(false)
+}
+
+func openEnvironment(allowMissingCLI bool) (*App, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	local := os.Getenv("LOCALAPPDATA")
+	local := longPathSpelling(os.Getenv("LOCALAPPDATA"))
 	if !filepath.IsAbs(local) {
 		return nil, errors.New("LOCALAPPDATA bulunamadı")
 	}
@@ -59,10 +68,13 @@ func openApp() (*App, error) {
 		return nil, err
 	}
 	app.cli = filepath.Join(local, "agy", "bin", "agy.exe")
-	if _, err = os.Stat(app.cli); err != nil {
+	if info, statErr := os.Stat(app.cli); statErr != nil || !info.Mode().IsRegular() {
 		app.cli, err = exec.LookPath("agy.exe")
 		if err != nil || !filepath.IsAbs(app.cli) {
-			return nil, errors.New("Antigravity CLI (agy.exe) bulunamadı")
+			if !allowMissingCLI {
+				return nil, errors.New("Antigravity CLI (agy.exe) bulunamadı")
+			}
+			app.cli = ""
 		}
 	}
 	if err = os.MkdirAll(app.root, 0700); err != nil {
@@ -86,7 +98,13 @@ func (a *App) load() error {
 	return nil
 }
 
+// Only retry publication of Neon-owned state. User files verified against a
+// prior snapshot must not be overwritten after another editor has held a lock.
 func atomicWrite(path string, data []byte) error {
+	return writeTempAndRename(path, data, true)
+}
+
+func writeTempAndRename(path string, data []byte, retrySharing bool) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".neon-*.tmp")
 	if err != nil {
 		return err
@@ -100,7 +118,23 @@ func atomicWrite(path string, data []byte) error {
 	if cerr != nil {
 		return cerr
 	}
-	return os.Rename(f.Name(), path)
+	// An ordinary Windows reader (older CLI, panel or file indexer) may
+	// deny delete-sharing. Keep the original intact, never unlink it. Stop
+	// after a bounded pause, including when access is permanently denied.
+	err = os.Rename(f.Name(), path)
+	if !retrySharing {
+		return err
+	}
+	for _, delay := range [...]time.Duration{5, 10, 20, 40, 80, 120, 180, 240} {
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) &&
+			!errors.Is(err, windows.ERROR_SHARING_VIOLATION) &&
+			!errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			break
+		}
+		time.Sleep(delay * time.Millisecond)
+		err = os.Rename(f.Name(), path)
+	}
+	return err
 }
 
 func (a *App) save() error {
@@ -160,6 +194,7 @@ func ensureJunction(target, link string) error {
 		exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 		ps := exec.Command(exe, "-NoProfile", "-NonInteractive", "-Command",
 			"$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:NEON_LINK -Target $env:NEON_TARGET | Out-Null")
+		hideConsole(ps)
 		ps.Env = append(os.Environ(), "NEON_LINK="+link, "NEON_TARGET="+target)
 		if msg, e := ps.CombinedOutput(); e != nil {
 			return fmt.Errorf("oturum dizini bağlanamadı: %s (%w)", msg, e)
@@ -208,7 +243,7 @@ func syncConfigFile(src, dst string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return atomicWrite(dst, data)
+	return writeTempAndRename(dst, data, false)
 }
 
 // Share Antigravity global customizations (plugins, skills, rules, MCP/manifest
@@ -235,6 +270,13 @@ func (a *App) shareCustomizations(n int) error {
 	return nil
 }
 
+// Keep preparation and the read-only continuity check in agreement.
+var sharedCLIData = [...]struct{ name, label string }{
+	{"conversations", "konuşma"},
+	{"brain", "bağlam"},
+	{"media_cas", "medya"},
+}
+
 func (a *App) prepare(n int) error {
 	if n < 1 || n > slots {
 		return errors.New("hesap numarası 1, 2 veya 3 olmalı")
@@ -252,7 +294,8 @@ func (a *App) prepare(n int) error {
 	}
 	// Share CLI conversation data and global Antigravity customizations.
 	// Keep authentication, hooks.json, config.json, usage cache, logs and server state separate.
-	for _, dir := range []string{"conversations", "brain", "media_cas"} {
+	for _, folder := range sharedCLIData {
+		dir := folder.name
 		src := filepath.Join(a.data(1), dir)
 		if err := os.MkdirAll(src, 0700); err != nil {
 			return err
@@ -283,15 +326,29 @@ func (a *App) env(n int) []string {
 }
 
 func (a *App) query(n int, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(lifetime, 25*time.Second)
+	parent := lifetime
+	if a.probeCtx != nil {
+		parent = a.probeCtx
+	}
+	limit := 25 * time.Second
+	// Model discovery can require a cold CLI startup. Never lengthen
+	// each login and usage probe in a multi-account pass.
+	if len(args) == 1 && args[0] == "models" {
+		limit = time.Minute
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cli, args...)
+	cmd.WaitDelay = 2 * time.Second
 	hideConsole(cmd)
 	cmd.Env = a.env(n)
 	cmd.Dir = a.root
 	b, err := cmd.Output()
 	if exit, ok := err.(*exec.ExitError); ok {
 		b = append(b, exit.Stderr...)
+	}
+	if parent.Err() != nil {
+		return nil, parent.Err()
 	}
 	if ctx.Err() != nil {
 		return nil, errors.New("CLI yanıt vermedi")

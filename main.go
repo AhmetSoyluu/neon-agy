@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 )
 
@@ -39,12 +41,19 @@ func runNeon(args []string, fromPanel bool) int {
 	}
 	lifetime = ctx
 	defer leave()
+	if desktopStart != nil || len(args) == 0 || args[0] == "mcp" || args[0] == "panel" || args[0] == "devam" || args[0] == "auto" {
+		cleanPreviousInstall()
+	}
 	if desktopStart != nil {
 		desktopStart()
 		return 0
 	}
 	err = dispatch(args)
 	if ctx.Err() != nil {
+		return 130
+	}
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "  Neon • İşlem durduruldu. Kayıtları görmek için neon oturumlar yazın.")
 		return 130
 	}
 	if err != nil {
@@ -81,9 +90,28 @@ func slotArg(args []string) (int, error) {
 	return n, nil
 }
 
+// Keep the offline list explicit. A new command needs the CLI until
+// we verify that none of its modes can invoke agy or change a profile.
+func worksOffline(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "doktor":
+		return !slices.Contains(args[1:], "--duzelt")
+	case "rota":
+		return !slices.Contains(args[1:], "--canli")
+	case "oturumlar", "yedekler", "rapor", "gorsel", "akis", "akış", "harita":
+		return true
+	}
+	return false
+}
+
 func dispatch(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "prova":
+			return rehearsalCommand(args[1:])
 		case "panel":
 			return openDesktop()
 		case "simge":
@@ -105,7 +133,11 @@ func dispatch(args []string) error {
 	if os.Getenv("NEON_AGY_RUN") != "" {
 		return errors.New("Neon içinden özyinelemeli başlatma kapalı. Ayrı bir terminalde neon çalıştırın")
 	}
-	a, err := openApp()
+	// Local checksum verification also works before the first login or install.
+	if len(args) > 1 && args[0] == "guncelle" && args[1] == "dogrula" {
+		return (&App{}).updateCommand(args[1:])
+	}
+	a, err := openEnvironment(worksOffline(args))
 	if err != nil {
 		return err
 	}
@@ -119,7 +151,7 @@ func dispatch(args []string) error {
 	if command == "mcp" {
 		return a.mcp(args[1:])
 	}
-	if command != "durum" && command != "doktor" {
+	if command != "doktor" {
 		acquire := a.sessionLock
 		switch command {
 		case "sec", "giris", "yenile", "kur":
@@ -131,26 +163,22 @@ func dispatch(args []string) error {
 		}
 		defer unlock()
 	}
+	if command == "doktor" {
+		a.project = repository(a.cwd)
+		if a.project == "" {
+			a.project = canonical(a.cwd)
+		}
+		return a.doctorCommand(args[1:])
+	}
 	if err = a.load(); err != nil {
 		return err
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "doktor":
-			repo := repository(a.cwd)
-			a.project = repo
-			if a.project == "" {
-				a.project = canonical(a.cwd)
-			}
-			return a.doctorCommand(args[1:])
+		case "rota":
+			return a.routeCommand(args[1:], a.inspect, os.Stdout)
 		case "durum":
-			if len(args) == 1 {
-				return a.status("")
-			}
-			if len(args) == 3 && args[1] == "--model" {
-				return a.status(args[2])
-			}
-			return errors.New("neon durum [--model MODEL] biçimini kullanın")
+			return a.statusCommand(args[1:])
 		case "sec":
 			n, err := slotArg(args)
 			if err != nil {
@@ -196,6 +224,9 @@ func dispatch(args []string) error {
 			return a.setup(count)
 		}
 	}
+	if command == "oturumlar" {
+		return a.historyCommand(args[1:])
+	}
 	if command == "yedekler" {
 		a.printBackups()
 		return nil
@@ -208,7 +239,7 @@ func dispatch(args []string) error {
 	switch command {
 	case "sikistir":
 		return a.compact(args[1:])
-	case "auto", "kuyruk", "dal", "sablon", "şablon", "rapor", "gecmis", "geri", "proje", "temizle", "ozet", "model", "guncelle", "telefon", "gorsel", "denetle", "tahmin":
+	case "auto", "kuyruk", "dal", "sablon", "şablon", "rapor", "gecmis", "geri", "proje", "temizle", "ozet", "model", "guncelle", "telefon", "gorsel", "akis", "akış", "harita", "denetle", "tahmin":
 		ctx, stop := signal.NotifyContext(lifetime, os.Interrupt)
 		defer stop()
 		lifetime = ctx
@@ -226,7 +257,7 @@ func dispatch(args []string) error {
 	var o Options
 	if command == "kurtar" {
 		if len(args) != 2 {
-			return errors.New("neon kurtar UUID biçimini kullanın. Liste için neon yedekler")
+			return errors.New("neon kurtar KİMLİK biçimini kullanın. Liste için neon yedekler")
 		}
 		if a.cfg.IDs == [slots]string{} {
 			return errors.New("önce bir hesap bağlayın")
@@ -260,13 +291,7 @@ func dispatch(args []string) error {
 	}
 	// Resolve once so a quota handoff retains the original terminal policy.
 	a.applyTerminalPermissions(&o)
-	c, err := startConsole()
-	if err != nil {
-		return err
-	}
-	defer c.restore()
-	o.interrupt = c.interrupt
-	return a.execute(o, func(n int, o Options) Outcome { return a.interactive(c, n, o) }, a.inspect)
+	return a.runTerminal(o)
 }
 
 const helpText = `
@@ -274,9 +299,13 @@ const helpText = `
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
   neon auto [--ajan 1|2|3|otomatik] [--dal] "Görev"   Planla, uzmanlara böl, test et, düzelt ve incele
-  neon kuyruk                 liste, ekle [--ajan ...] [--dal] "Görev", duzenle ID, one ID, temizle, baslat, duraklat, devam, tekrarla ID, iptal ID, kurtar ID, dogrula ID
+  neon kuyruk                 liste, ekle [--ajan ...] [--dal] "Görev", duzenle ID, one ID, temizle, baslat, duraklat, devam, tekrarla ID, iptal ID, surdur ID, kurtar ID, dogrula ID
   neon dal                    liste, uygula ID, sil ID — İzole neon/* dallarını yönet
   neon sablon                 liste, ekle AD [--ajan ...] [--dal] "Görev", kuyruk AD, calistir AD, sil AD
+  neon prova [--json]         Üç terminalde çevrimdışı kota geçişini ve yedekleri sına
+  neon oturumlar [--ara METİN] [--durum DURUM] [--json]   Bu klasördeki konuşmaları listele
+  Durumlar                    acik, bekliyor, kontrol, yedek, eksik, hazir
+  neon devam [KİMLİK] --incele  Devam mesajı göndermeden son adımı kontrol et
   neon rapor [--json|--md]    Proje görev özeti ve 7 günlük kullanım raporu
   neon doktor [--json] [--duzelt]  Kurulum, CLI kancaları, medya araçları ve disk durumunu denetle/onar
   neon temizle [--kuru|--tumu] Eski çalışma alanlarını, yamaları, önizlemeleri ve kontrol noktalarını temizle
@@ -284,10 +313,13 @@ const helpText = `
   neon geri ID                Doğrulanmış değişiklik grubunu geri al
   neon sikistir [geri]        Son boşta olan konuşmayı yedekli sıkıştır
   neon ozet                   Oturum için kısa proje özeti
-  neon proje                  İzin, hafıza, otomasyon, ajan, model, kontrol (test|siki), görsel ve devam ayarları
+  neon proje                  İzin, hafıza, otomasyon, ajan, model, kontrol, görsel ve devam ayarları
+  neon proje butce 0–200      Auto için görev başına çağrı sınırı. 0 sınırsızdır
   neon model "Görev"          Kurulu modellerden öneri al
   neon tahmin                 Son ölçümlerden tahmini kalan süreyi gör
   neon denetle                Yerel değişiklikleri bağımsız ajana incelet
+  neon harita [HEDEF] [--json] İlgili dosyaları, bağlantıları ve testleri yerelde bul
+  neon akis [KLASÖR] [--json]  Yerel sayfayı üç boyutta ve varsa neon.akis.json adımlarıyla sına
   neon gorsel [KLASÖR]        Yerel index.html sayfasını iki boyutta görüntüle
   neon telefon                Mobil erişim ve eşleştirme komutları
   neon mcp                    Claude Code ve Codex için stdio sunucusu
@@ -313,7 +345,7 @@ const helpText = `
   neon -p "İstek"             Tek tur çalıştır ve yanıtı yaz
   neon devam                  Bu klasördeki son Neon konuşmasını aç
   neon yedekler               Yerel kota geçişi yedeklerini listele
-  neon kurtar UUID            Kaydı aynı projede, otomatik mesaj göndermeden aç
+  neon kurtar KİMLİK          Yedeği aynı projede mesaj göndermeden aç (8 karakter veya UUID)
   neon --conversation UUID    Belirli bir CLI konuşmasını sürdür
   neon kulak-goz              Ses ve video inceleme komutlarını göster
   neon kulak-goz kontrol      Medya araçlarını ve Gemini erişimini denetle
@@ -323,7 +355,8 @@ const helpText = `
   neon dinle URL --gonder     Ses için zaman damgalı rapor hazırla
   neon kare URL 1:23          Belirtilen saniyedeki görüntüyü çıkar
 
-  neon durum                  Gemini kotalarını ve bağlı hesapları gör
+  neon rota [--model MODEL] [--canli] [--json]  Hesap sırasını ve oturum yükünü gör
+  neon durum [--model MODEL] [--json]  Kalan kotaları, ortalamayı ve bağlı hesapları gör
   neon durum --model claude   Diğer model grubunun kotalarını gör
   neon kur                    İlk iki hesabı bağla
   neon giris 3                Üçüncü hesabı ekle

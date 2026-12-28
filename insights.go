@@ -171,7 +171,7 @@ func durationLabel(n int) string {
 	return fmt.Sprintf("yaklaşık %d dk", n)
 }
 
-const currentVersion = "4.4.0"
+const currentVersion = "5.0.0"
 
 type updateInfo struct {
 	Version   string
@@ -183,10 +183,13 @@ type updateInfo struct {
 }
 
 var versionPattern = regexp.MustCompile(`(?m)^const currentVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"`)
-var semverExact = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var semverExact = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 var sha256HexPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 func newer(v string) bool {
+	if !semverExact.MatchString(v) {
+		return false
+	}
 	candidate := strings.Split(v, ".")
 	if len(candidate) != 3 {
 		return false
@@ -204,73 +207,108 @@ func newer(v string) bool {
 	return false
 }
 
-func safeGitHubURL(u string) string {
-	if strings.HasPrefix(u, "https://github.com/AhmetSoyluu/neon-agy/") {
-		return u
+const releasePage = "https://github.com/AhmetSoyluu/neon-agy/releases"
+
+// Treat the release page and the Windows x64 archive/checksum as a single
+// versioned set. Do not select a different platform or a cross-version pair.
+func (v updateInfo) normalized() updateInfo {
+	if !semverExact.MatchString(v.Version) {
+		return updateInfo{}
 	}
-	return ""
+	v.Newer = newer(v.Version)
+	if v.URL != releasePage && v.URL != releasePage+"/tag/v"+v.Version && v.URL != releasePage+"/tag/"+v.Version {
+		v.URL = ""
+	}
+	name := "neon-" + v.Version + "-windows-x64.zip"
+	allowed := releasePage + "/download/"
+	if (v.Asset != allowed+"v"+v.Version+"/"+name && v.Asset != allowed+v.Version+"/"+name) || v.SHA256URL != v.Asset+".sha256" {
+		v.Asset, v.SHA256URL = "", ""
+	}
+	return v
 }
 
 func parseReleaseJSON(raw []byte, now int64) (updateInfo, bool) {
 	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Assets  []struct {
+		TagName           string `json:"tag_name"`
+		HTMLURL           string `json:"html_url"`
+		Draft, Prerelease bool
+		Assets            []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if json.Unmarshal(raw, &rel) != nil {
+	if json.Unmarshal(raw, &rel) != nil || rel.Draft || rel.Prerelease {
 		return updateInfo{}, false
 	}
-	ver := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	ver := strings.TrimPrefix(rel.TagName, "v")
 	if !semverExact.MatchString(ver) {
 		return updateInfo{}, false
 	}
-	info := updateInfo{
-		Version: ver,
-		Checked: now,
-		Newer:   newer(ver),
-		URL:     safeGitHubURL(rel.HTMLURL),
-	}
+	info := updateInfo{Version: ver, Checked: now, URL: rel.HTMLURL}
+	name := "neon-" + ver + "-windows-x64.zip"
+	base := releasePage + "/download/" + rel.TagName + "/"
 	for _, asset := range rel.Assets {
-		name := strings.ToLower(asset.Name)
-		dl := safeGitHubURL(asset.BrowserDownloadURL)
-		if dl == "" {
+		if asset.BrowserDownloadURL != base+asset.Name {
 			continue
 		}
-		if strings.HasSuffix(name, ".zip") && info.Asset == "" {
-			info.Asset = dl
-		} else if strings.HasSuffix(name, ".zip.sha256") && info.SHA256URL == "" {
-			info.SHA256URL = dl
+		switch asset.Name {
+		case name:
+			info.Asset = asset.BrowserDownloadURL
+		case name + ".sha256":
+			info.SHA256URL = asset.BrowserDownloadURL
 		}
 	}
-	return info, true
+	return info.normalized(), true
 }
 
 func parseSHA256File(raw []byte, filename string) (string, error) {
-	base := strings.ToLower(filepath.Base(filename))
-	var first string
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || !sha256HexPattern.MatchString(fields[0]) {
+	text := strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
+	if sha256HexPattern.MatchString(text) {
+		return strings.ToLower(text), nil
+	}
+	base := filepath.Base(filename)
+	var matched string
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) < 66 || (line[64] != ' ' && line[64] != '\t') || !sha256HexPattern.MatchString(line[:64]) {
 			continue
 		}
-		hash := strings.ToLower(fields[0])
-		if first == "" {
-			first = hash
+		name := strings.TrimPrefix(strings.TrimSpace(line[64:]), "*")
+		name = strings.TrimPrefix(strings.TrimPrefix(name, "./"), ".\\")
+		if !strings.EqualFold(name, base) {
+			continue
 		}
-		if len(fields) >= 2 {
-			target := strings.ToLower(filepath.Base(strings.TrimPrefix(fields[1], "*")))
-			if target == base {
-				return hash, nil
-			}
+		hash := strings.ToLower(line[:64])
+		if matched != "" && matched != hash {
+			return "", errors.New("aynı dosya için çelişen SHA-256 özetleri")
 		}
+		matched = hash
 	}
-	if first != "" {
-		return first, nil
+	if matched == "" {
+		return "", errors.New("bu dosya adı için geçerli SHA-256 özeti bulunamadı")
 	}
-	return "", errors.New("geçerli SHA-256 özeti bulunamadı")
+	return matched, nil
+}
+
+func readChecksumFile(file string) ([]byte, error) {
+	const maxSize = 1 << 20
+	st, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxSize {
+		return nil, errors.New("özet dosyası en çok 1 MiB olabilir")
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if len(data) > maxSize {
+		return nil, errors.New("özet dosyası çok büyük")
+	}
+	return data, err
 }
 
 func verifyFileSHA256(filePath, expectedHex string) (string, bool, error) {
@@ -298,8 +336,10 @@ func verifyFileSHA256(filePath, expectedHex string) (string, bool, error) {
 func (a *App) updatePath() string { return filepath.Join(a.root, "release-check.json") }
 func (a *App) lastVersion() (v updateInfo) {
 	b, _ := os.ReadFile(a.updatePath())
-	_ = json.Unmarshal(b, &v)
-	return
+	if json.Unmarshal(b, &v) != nil {
+		return updateInfo{}
+	}
+	return v.normalized()
 }
 func (a *App) remoteVersion() (updateInfo, error) {
 	var v updateInfo
@@ -371,7 +411,7 @@ func (a *App) updateCommand(args []string) error {
 			if len(args) == 3 {
 				shaPath = args[2]
 			}
-			raw, err := os.ReadFile(shaPath)
+			raw, err := readChecksumFile(shaPath)
 			if err != nil {
 				return fmt.Errorf("SHA-256 dosyası okunamadı (%s): %w", shaPath, err)
 			}
@@ -405,17 +445,12 @@ func (a *App) mobile(args []string) error {
 		return e
 	}
 	if args[0] == "oturum" {
-		c, e := startConsole()
-		if e != nil {
-			return e
-		}
-		defer c.restore()
-		opts := Options{Args: []string{"--remote-control"}, normalPermissions: true, interrupt: c.interrupt}
+		opts := Options{Args: []string{"--remote-control"}, normalPermissions: true}
 		a.cfg.Manual = true
 		stop := markSession()
 		defer stop()
 		_ = ensureTray()
-		return a.execute(opts, func(n int, o Options) Outcome { return a.interactive(c, n, o) }, a.inspect)
+		return a.runTerminal(opts)
 	}
 	command, ok := map[string][]string{"ac": {"start", "--session"}, "kapat": {"stop"}, "durum": {"status"}, "esle": {"pair"}}[args[0]]
 	if !ok {

@@ -11,25 +11,56 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 40
     env:
-      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '0'
+      PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
-      - name: Build and package release
-        shell: pwsh
-        run: .\build.ps1 -Package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
 
-      - name: Create GitHub Release
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install locked UI test dependencies
+        shell: pwsh
+        run: npm ci --prefix panel --ignore-scripts
+
+      - name: Test CLI, desktop, panel and extras before packaging
+        shell: pwsh
+        run: .\build.ps1 -Package -CheckExtras
+
+      - name: Verify package, CLI startup and isolated Windows installation
         shell: pwsh
         run: |
-          $tag = '${{ github.ref_name }}'
-          $zip = Get-ChildItem -Path dist -Filter 'neon-*-windows-x64.zip' | Select-Object -First 1
-          if (-not $zip) { throw 'Release archive not found in dist.' }
-          $sha = "$($zip.FullName).sha256"
-          if (-not (Test-Path -LiteralPath $sha)) { throw 'SHA-256 file not found in dist.' }
-          gh release create $tag $zip.FullName $sha --title "Neon $tag" --generate-notes
+          .\tests\release_files.ps1
+          .\tests\distribution.ps1
+          .\tests\installation.ps1
+
+      - name: Create GitHub Release for the verified tag and archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a version tag.' }
+          $version = $tag.Substring(1)
+          $info = (Get-Item -LiteralPath 'dist\neon.exe').VersionInfo
+          if ($info.ProductVersion -cne "$version.0") { throw 'Tag and built version differ.' }
+          $zip = Join-Path $PWD "dist\neon-$version-windows-x64.zip"
+          $sha = "$zip.sha256"
+          .\dist\neon.exe guncelle dogrula $zip $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Checksum verification failed.' }
+          gh release create $tag $zip $sha --verify-tag --title "Neon $tag" --generate-notes

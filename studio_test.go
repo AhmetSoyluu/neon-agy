@@ -129,7 +129,7 @@ func TestStudioReviewRefusal(t *testing.T) {
 		return "", errors.New(role)
 	}
 	err := a.workQueue(id, agent, verifyCombined)
-	if err == nil || repairs != 2 {
+	if err == nil || repairs != 1 || !strings.Contains(err.Error(), "ilerleme") {
 		t.Fatal(err, repairs)
 	}
 	status, _ := gitText(a.project, "status", "--porcelain")
@@ -247,7 +247,7 @@ func TestStudioForecastAndModel(t *testing.T) {
 	if len(tr.Points) != 3 || tr.Points[0] != 90 || tr.Points[2] != 70 || tr.Rate <= 0 {
 		t.Fatalf("unexpected buildTrend result: %+v", tr)
 	}
-	if !newer("4.4.1") || newer("4.4.0") || newer("4.3.9") {
+	if !newer("5.0.1") || newer(currentVersion) || newer("4.4.0") {
 		t.Fatal("version error")
 	}
 }
@@ -401,8 +401,7 @@ func TestStudioFlexibleAgents(t *testing.T) {
 
 	// Two-agent mode runs 2 parallel workers.
 	b := gitFixture(t)
-	var seen int
-	done := make(chan struct{}, 2)
+	done := make(chan string, 3)
 	err = b.swarmWithAgents([]string{"two edits"}, 2, func(w *App, role, task string) (string, error) {
 		if role == "plan" {
 			if w.planAgents != 2 {
@@ -410,14 +409,16 @@ func TestStudioFlexibleAgents(t *testing.T) {
 			}
 			return `{"tasks":["first","second"]}`, nil
 		}
-		done <- struct{}{}
-		seen++
 		name := filepath.Base(w.cwd) + ".txt"
+		done <- name
 		return "ok", os.WriteFile(filepath.Join(w.cwd, name), []byte("ok\n"), 0600)
 	}, verifyCombined)
 	mustApply(t, err)
-	if seen != 2 || len(done) != 2 {
-		t.Fatal("expected 2 workers, got", seen, len(done))
+	if len(done) != 2 {
+		t.Fatal("expected 2 workers, got", len(done))
+	}
+	if first, second := <-done, <-done; first == second {
+		t.Fatalf("duplicate worker %q", first)
 	}
 	if err = b.swarmWithAgents([]string{"a", "b"}, 2, func(w *App, role, task string) (string, error) { return "", nil }, verifyCombined); err == nil {
 		t.Fatal("accepted --ajan with multiple tasks")
@@ -782,10 +783,10 @@ func TestStudioMCPExpanded(t *testing.T) {
 		t.Fatalf("unexpected neon_report payload: %s", repRaw)
 	}
 
-	// tools/list includes all 12 tools.
+	// tools/list includes all 13 tools.
 	var outBuf bytes.Buffer
 	mustApply(t, a.serveMCP(strings.NewReader(`{"jsonrpc":"2.0","method":"tools/list","id":1}`+"\n"), &outBuf))
-	for _, name := range []string{"neon_status", "neon_queue", "neon_queue_edit", "neon_queue_move", "neon_task_detail", "neon_task_diff", "neon_branches", "neon_report", "neon_doctor", "neon_memory", "neon_quota", "neon_review"} {
+	for _, name := range []string{"neon_status", "neon_queue", "neon_queue_edit", "neon_queue_move", "neon_task_detail", "neon_task_diff", "neon_branches", "neon_report", "neon_doctor", "neon_memory", "neon_quota", "neon_review", "neon_project_map"} {
 		if !strings.Contains(outBuf.String(), name) {
 			t.Fatalf("missing tool %s in %s", name, outBuf.String())
 		}
@@ -1362,9 +1363,9 @@ func TestStrictCheckProfileAndSHA256(t *testing.T) {
 	}
 
 	// Release JSON & SHA-256 verification.
-	relJSON := `{"tag_name":"v4.5.0","html_url":"https://github.com/AhmetSoyluu/neon-agy/releases/tag/v4.5.0","assets":[{"name":"neon-4.5.0-windows-x64.zip","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v4.5.0/neon-4.5.0-windows-x64.zip"},{"name":"neon-4.5.0-windows-x64.zip.sha256","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v4.5.0/neon-4.5.0-windows-x64.zip.sha256"}]}`
+	relJSON := `{"tag_name":"v5.1.0","html_url":"https://github.com/AhmetSoyluu/neon-agy/releases/tag/v5.1.0","assets":[{"name":"neon-5.1.0-windows-x64.zip","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v5.1.0/neon-5.1.0-windows-x64.zip"},{"name":"neon-5.1.0-windows-x64.zip.sha256","browser_download_url":"https://github.com/AhmetSoyluu/neon-agy/releases/download/v5.1.0/neon-5.1.0-windows-x64.zip.sha256"}]}`
 	info, ok := parseReleaseJSON([]byte(relJSON), 12345)
-	if !ok || info.Version != "4.5.0" || !info.Newer || info.Asset == "" || info.SHA256URL == "" {
+	if !ok || info.Version != "5.1.0" || !info.Newer || info.Asset == "" || info.SHA256URL == "" {
 		t.Fatalf("parseReleaseJSON failed: %+v %v", info, ok)
 	}
 	pkg := filepath.Join(root, "neon-4.4.0-windows-x64.zip")
@@ -1385,5 +1386,29 @@ func TestStrictCheckProfileAndSHA256(t *testing.T) {
 	mustApply(t, err)
 	if match {
 		t.Fatal("matched wrong SHA-256")
+	}
+}
+
+func TestQueuedMCPDetailShowsIsolatedBranchIntent(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.projectOptions([]string{"mcp", "ac"}))
+	mustApply(t, a.projectOptions([]string{"butce", "4"}))
+	for _, separate := range []bool{true, false} {
+		id, err := a.addTaskWithOptions("private queue test prompt", 2, separate)
+		mustApply(t, err)
+		var m rpcMessage
+		m.Params.Name = "neon_task_detail"
+		m.Params.Arguments.Project, m.Params.Arguments.ID = a.project, id
+		raw, err := a.callTool(m)
+		mustApply(t, err)
+		var detail struct {
+			Isolated *bool  `json:"branch_only"`
+			Branch   string `json:"branch"`
+			Limit    int    `json:"call_limit"`
+		}
+		mustApply(t, json.Unmarshal([]byte(raw), &detail))
+		if detail.Isolated == nil || *detail.Isolated != separate || detail.Branch != "" || detail.Limit != 4 || strings.Contains(raw, "private queue") {
+			t.Fatal("missing branch selection or unexpected disclosure on an unstarted task")
+		}
 	}
 }

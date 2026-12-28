@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,12 +73,12 @@ func TestDashboardProjects(t *testing.T) {
 		_, err := d.handle(req)
 		mustApply(t, err)
 	}
-	if a.preferences().Recent[0] != one || a.preferences().Refresh != 120 || !a.preferences().Reveal {
+	if a.preferences().Recent[0] != canonical(one) || a.preferences().Refresh != 120 || !a.preferences().Reveal {
 		t.Fatal("preferences lost")
 	}
 	result, err := d.handle(Request{Action: "forget", Slot: 0})
 	mustApply(t, err)
-	if result.(PanelState).Prefs.Recent[0] != two {
+	if result.(PanelState).Prefs.Recent[0] != canonical(two) {
 		t.Fatal("wrong item forgotten")
 	}
 	if _, err = os.Stat(one); err != nil {
@@ -202,7 +203,7 @@ func TestDashboard42Features(t *testing.T) {
 	// Pinning toggles on and forget clears Pinned too.
 	res, err := d.handle(Request{Action: "pin", Slot: 0})
 	mustApply(t, err)
-	if len(res.(PanelState).Prefs.Pinned) != 1 || !strings.EqualFold(res.(PanelState).Prefs.Pinned[0], a.project) {
+	if len(res.(PanelState).Prefs.Pinned) != 1 || !strings.EqualFold(res.(PanelState).Prefs.Pinned[0], canonical(a.project)) {
 		t.Fatal("pin did not add project:", res.(PanelState).Prefs.Pinned)
 	}
 	res, err = d.handle(Request{Action: "pin", Slot: 0})
@@ -384,5 +385,207 @@ func TestDashboard44Features(t *testing.T) {
 	}
 	if _, err = d.handle(Request{Action: "studioBranchApply", Root: a.project, Text: "--force"}); err == nil {
 		t.Fatal("accepted flag as branch ref")
+	}
+}
+
+func TestPanelChecksResumeTargetAndCanUnpauseWithoutRunning(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.chooseProject(a.project))
+	d := Dashboard{base: *a}
+	id, e := a.addTask("remain queued")
+	mustApply(t, e)
+	mustApply(t, a.queue([]string{"duraklat"}))
+	if _, err := d.handle(Request{Action: "studioResume", Root: a.project, Text: "../invalid"}); err == nil || !strings.Contains(err.Error(), "geçersiz görev") {
+		t.Errorf("unexpected validation: %v", err)
+	}
+	if _, err := d.handle(Request{Action: "studioResume", Root: a.project, Text: id}); err == nil || !strings.Contains(err.Error(), "duraklatıldı") {
+		t.Errorf("paused target: %v", err)
+	}
+	_, e = d.handle(Request{Action: "studioUnpause", Root: a.project})
+	mustApply(t, e)
+	b, e := a.view()
+	mustApply(t, e)
+	if b.Paused || b.find(id).Phase != "sırada" || b.find(id).Owner != "" {
+		t.Fatal("unpause executed queued work")
+	}
+	if _, err := d.handle(Request{Action: "studioResume", Root: a.project, Text: id}); err == nil || !strings.Contains(err.Error(), "yarım") {
+		t.Errorf("queued work not rejected: %v", err)
+	}
+}
+
+func TestPanelSessionListLocksAndFolderBoundary(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.chooseProject(a.project))
+	id := "c924af31-bdef-4bb1-9abc-000000000001"
+	writeDummyConversation(t, a, id)
+	mustApply(t, a.bookmark(Bookmark{ID: id, Model: "gemini-sample", Pending: true}))
+	d := Dashboard{base: *a}
+	if _, e := d.handle(Request{Action: "sessionList", Root: filepath.Join(a.root, "other")}); e == nil || !strings.Contains(e.Error(), "klasör") {
+		t.Errorf("bad folder: %v", e)
+	}
+	var lease conversationLease
+	mustApply(t, lease.claim(id))
+	defer lease.close()
+	for _, active := range []bool{true, false} {
+		response, e := d.handle(Request{Action: "sessionList", Root: a.cwd})
+		mustApply(t, e)
+		raw, e := json.Marshal(response)
+		mustApply(t, e)
+		var rows []struct {
+			ID, Model                  string
+			Pending, Available, Active bool
+			Updated                    int64
+		}
+		mustApply(t, json.Unmarshal(raw, &rows))
+		if len(rows) != 1 || !rows[0].Available || rows[0].Active != active || !rows[0].Pending || rows[0].ID != id || rows[0].Updated <= 0 || strings.Contains(string(raw), a.cwd) {
+			t.Fatalf("session summary mismatch: %s", raw)
+		}
+		if active {
+			if _, e := d.handle(Request{Action: "sessionOpen", Root: a.cwd, Text: id}); e == nil || !strings.Contains(e.Error(), "açık") {
+				t.Fatal("claimed conversation launched", e)
+			}
+			lease.close()
+		}
+	}
+	for _, bad := range []string{"../bad", "00000000-0000-0000-0000-000000000000"} {
+		if _, e := d.handle(Request{Action: "sessionOpen", Root: a.cwd, Text: bad}); e == nil {
+			t.Fatal("unscoped conversation opened", bad)
+		}
+	}
+}
+
+func TestProjectBudgetFieldValidation(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.chooseProject(a.project))
+	d := Dashboard{base: *a}
+	for _, value := range []int{3, -1, 201, 0, 5} {
+		var r Request
+		fields := map[string]any{"Action": "projectSettings", "Root": a.project, "CallLimit": value}
+		raw, e := json.Marshal(fields)
+		mustApply(t, e)
+		mustApply(t, json.Unmarshal(raw, &r))
+		_, e = d.handle(r)
+		if value < 0 || value > 200 {
+			if e == nil {
+				t.Fatal("invalid budget accepted", value)
+			}
+			continue
+		}
+		mustApply(t, e)
+		_, e = d.handle(Request{Action: "projectSettings", Root: a.project, Text: "genel"})
+		mustApply(t, e)
+		b, e := a.view()
+		mustApply(t, e)
+		if b.CallLimit != value {
+			t.Fatalf("saved %d instead of %d", b.CallLimit, value)
+		}
+	}
+}
+
+func TestDashboardOfflineRehearsalNeedsNoUserProfile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "profile")
+	d := Dashboard{base: App{root: missing}}
+	v, err := d.handle(Request{Action: "rehearse"})
+	mustApply(t, err)
+	report, ok := v.(rehearsalReport)
+	if !ok || report.Mode != "offline" || !report.Passed || report.ModelCalls != 0 || len(report.Sessions) != 3 {
+		t.Fatalf("invalid offline result %+v", v)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("created user data for rehearsal: %v", err)
+	}
+}
+
+func TestPanelPageFlowRejectsStaleProjectAndDoesNotRequireAccounts(t *testing.T) {
+	a := flowExample(t, demoPage, demoFlow)
+	mustApply(t, a.chooseProject(a.cwd))
+	d := Dashboard{base: *a}
+	if _, err := d.handle(Request{Action: "pageFlow", Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "yeniden seçin") {
+		t.Fatalf("stale project error: %v", err)
+	}
+	if browser() == "" {
+		t.Skip("Windows browser missing")
+	}
+	v, err := d.handle(Request{Action: "pageFlow", Root: a.cwd})
+	mustApply(t, err)
+	r, ok := v.(pageReport)
+	if !ok || !r.OK || r.Steps != 8 || len(r.Screens) != 3 || r.Output == "" {
+		t.Fatal("missing report", r)
+	}
+}
+
+func TestProjectMapPanelBoundToCurrentFolder(t *testing.T) {
+	a := mapFixture(t, map[string]string{"client/home.vue": "<script>import './view.ts'</script>", "client/view.ts": "export const root='demo'"})
+	mustApply(t, a.chooseProject(a.project))
+	d := Dashboard{base: *a}
+	if _, err := d.handle(Request{Action: "projectMap", Root: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "yeniden seçin") {
+		t.Fatalf("stale selection: %v", err)
+	}
+	v, err := d.handle(Request{Action: "projectMap", Root: a.project, Text: "client/view.ts"})
+	mustApply(t, err)
+	data, ok := v.(projectMap)
+	if !ok || data.Total != 3 || data.Files[0].Path != "client/view.ts" || len(data.Files[0].UsedBy) != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestPanelRecoveryRejectsStaleFolderAndChangedBackup(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.chooseProject(a.project))
+	id := randomConversation()
+	path := missingFixtureSession(t, a, id)
+	cp, _, e := a.readBackup(id, false)
+	mustApply(t, e)
+	d := Dashboard{base: *a}
+	for _, r := range []Request{
+		{Action: "recover", Text: id, Root: filepath.Join(a.root, "other"), BackupTime: cp.When},
+		{Action: "recover", Text: id, Root: a.cwd},
+		{Action: "recover", Text: id, BackupTime: cp.When},
+		{Action: "recover", Text: id, Root: a.cwd, BackupTime: cp.When + 1},
+		{Action: "recover", Text: id[:8], Root: a.cwd, BackupTime: cp.When},
+	} {
+		if _, e = d.handle(r); e == nil {
+			t.Fatal("stale or invalid recovery accepted", r)
+		}
+	}
+	if _, e = os.Stat(path); !os.IsNotExist(e) {
+		t.Fatal("unexpected restoration")
+	}
+	mustApply(t, os.WriteFile(path, []byte("new local file"), 0600))
+	if _, e = d.handle(Request{Action: "recover", Text: id, Root: a.cwd, BackupTime: cp.When}); e == nil {
+		t.Fatal("did not notice the new file")
+	}
+	data, e := os.ReadFile(path)
+	if e != nil || string(data) != "new local file" {
+		t.Fatal("lost local changes", e)
+	}
+}
+
+func TestDashboardReviewProtectsProfileWithoutBlockingOtherTerminals(t *testing.T) {
+	a := gitFixture(t)
+	mustApply(t, a.chooseProject(a.project))
+	mustApply(t, os.WriteFile(filepath.Join(a.project, "base.txt"), []byte("review fixture\n"), 0600))
+	d := Dashboard{base: *a}
+	calls := 0
+	d.reviewer = func(_ *App, role, task string) (string, error) {
+		calls++
+		expectSharedProfile(t, a)
+		return `{"approved":true,"report":"ok"}`, nil
+	}
+	r := Request{Action: "studioReview", Root: a.project}
+	_, err := d.handle(r)
+	mustApply(t, err)
+	if calls == 0 || a.inUse() {
+		t.Fatal("review did not release profile")
+	}
+	hold, err := a.lock()
+	mustApply(t, err)
+	defer hold()
+	calls = 0
+	if _, err := d.handle(r); err == nil || calls != 0 {
+		t.Fatal("review ran during profile edit", err)
+	}
+	if _, err := d.handle(Request{Action: "state"}); err != nil {
+		t.Fatal("blocked passive state", err)
 	}
 }

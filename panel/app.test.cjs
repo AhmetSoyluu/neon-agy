@@ -685,8 +685,8 @@ test('studioDoctor escapes diagnostic output safely', async (t) => {
     onPost(r) {
       if (r.Action === 'studioDoctor') {
         return {
-          Version: '4.4.0',
-          Checks: [{ ID: 'hooks', Label: 'Kancalar', Status: 'warn', Detail: '<img src=x> sorun', Fix: 'hooks' }],
+          version: '5.0.0',
+          checks: [{ id: 'hooks', label: 'Kancalar', status: 'warn', detail: '<img src=x> sorun', fix: 'hooks' }],
         };
       }
     },
@@ -805,16 +805,16 @@ test('studioDoctorFix applies fixes and updates modal and studioReport copies ma
     onPost(r, state) {
       if (r.Action === 'studioDoctor') {
         return {
-          Version: '4.4.0',
-          Checks: [{ ID: 'hooks', Label: 'Kancalar', Status: 'warn', Detail: 'geçersiz JSON', Fix: 'hooks' }],
+          version: '5.0.0',
+          checks: [{ id: 'hooks', label: 'Kancalar', status: 'warn', detail: 'geçersiz JSON', fix: 'hooks' }],
         };
       }
       if (r.Action === 'studioDoctorFix') {
         return {
           Actions: ['CLI kancaları onarıldı (1 hesap)'],
           Report: {
-            Version: '4.4.0',
-            Checks: [{ ID: 'hooks', Label: 'Kancalar', Status: 'ok', Detail: 'hazır' }],
+            version: '5.0.0',
+            checks: [{ id: 'hooks', label: 'Kancalar', status: 'ok', detail: 'hazır' }],
           },
           State: state,
         };
@@ -884,3 +884,692 @@ test('Ctrl+K command palette filters and runs actions, and N shortcut opens new 
   assert.ok(calls.length > 0);
 });
 
+
+test('interrupted workers show saved progress and require an explicit resume', async (t) => {
+  const root = 'C:\\örnek';
+  const { get, click, calls } = await panel(t, {
+    state: { StudioRoot: root, Studio: { Tasks: [{
+      ID: 'keep-two', Phase: 'başarısız', Task: 'üç parçayı birleştir', Agents: 3,
+      WorkersPending: true, BranchOnly: true,
+      Specialists: [
+        { Role: 'Arayüz', State: 'kaydedildi' },
+        { Role: 'İş mantığı', State: 'başarısız', Error: 'kesildi' },
+        { Role: 'Test', State: 'korundu' },
+      ],
+    }] } },
+  });
+  assert.match(get('#studio .workRow').textContent, /2\/3 uzman/);
+  assert.ok(get('[data-cmd="studioPrune"]').disabled);
+  assert.ok(get('[data-cmd="studioCancel"]'));
+  await click('[data-cmd="studioInspect"]');
+  assert.match(get('#dialog .specCard').textContent, /kaydedildi/);
+  await click('#dialog [data-cmd="close"]');
+  await click('[data-cmd="studioResume"]');
+  assert.match(get('#dialog').textContent, /1 uzman/);
+  assert.match(get('#dialog').textContent, /kota/i);
+  assert.match(get('#dialog').textContent, /ayrı dal/i);
+  assert.ok(!calls.some((r) => r.Action === 'studioResume'));
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'studioResume');
+  assert.equal(calls.at(-1).Text, 'keep-two');
+  assert.equal(calls.at(-1).Root, root);
+});
+
+test('paused and blocked boards never launch an interrupted worker from a click', async (t) => {
+  for (const option of ['Paused', 'Blocked']) {
+    const { get, calls } = await panel(t, {
+      state: { StudioRoot: 'C:\\example', Studio: { [option]: true, Tasks: [
+        { ID: 'cut', Phase: 'kesildi', Task: 'kaydı koru', WorkersPending: true, Agents: 1 },
+      ] } },
+    });
+    const button = get('[data-cmd="studioResume"]');
+    assert.ok(button?.disabled, option);
+    button.click();
+    assert.ok(!calls.some((r) => r.Action === 'studioResume'));
+  }
+});
+
+test('unpause is available with only a pending checkpoint and does not start the queue', async (t) => {
+  const { click, calls, get } = await panel(t, {
+    state: { StudioRoot: 'C:\\recovery', Studio: { Paused: true, Tasks: [
+      { ID: 'cut', Phase: 'kesildi', Task: 'blocked', WorkersPending: true, Agents: 1 },
+    ] } },
+  });
+  assert.ok(!get('[data-cmd="studioUnpause"]')?.disabled);
+  await click('[data-cmd="studioUnpause"]');
+  assert.equal(calls.at(-1).Action, 'studioUnpause');
+  assert.ok(!calls.some((r) => r.Action === 'studioRun'));
+});
+
+test('project conversations are loaded on demand and a pending ID needs confirmation', async (t) => {
+  const root = 'C:\\örnek';
+  const first = 'ab00cdef-1d11-4abc-8444-112233445566';
+  const { get, click, calls } = await panel(t, {
+    state: { CanResume: true, Prefs: { Recent: [root], Refresh: 60 } },
+    onPost: ({ Action }) => Action === 'sessionList' ? [
+      { ID: first, Model: 'gemini-sample', Available: true, Pending: true, Updated: Date.now() },
+      { ID: 'b1234abc-aaaa-4a22-9eee-000000000001', Model: '<img src=x>', Available: true, Active: true },
+      { ID: 'e4432354-bbbb-4a22-a111-000000000002', Available: false },
+    ] : undefined,
+  });
+  assert.ok(!calls.some((x) => x.Action === 'sessionList'));
+  await click('[data-cmd="sessionList"]');
+  assert.equal(calls.at(-1).Root, root);
+  assert.match(get('#dialog').textContent, /ab00cdef/);
+  assert.match(get('#dialog').textContent, /gemini-sample/);
+  assert.equal(get('#dialog img'), null);
+  assert.ok(get('[data-cmd="sessionOpen"][data-id^="b123"]').disabled);
+  assert.ok(get('[data-cmd="sessionOpen"][data-id^="e443"]').disabled);
+  await click('[data-cmd="sessionOpen"][data-id^="ab00"]');
+  assert.match(get('#dialog').textContent, /devam mesajı/i);
+  assert.ok(!calls.some((x) => x.Action === 'sessionOpen'));
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'sessionOpen');
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(calls.at(-1).Text, first);
+});
+
+test('Auto call limit validates numeric input and shows exact usage per task', async (t) => {
+  const { get, click, calls } = await panel(t, {
+    state: { StudioRoot: 'C:\\demo', Studio: {
+      CallLimit: 5,
+      Tasks: [{
+        ID: 'q1', Task: 'testler', Phase: 'kesildi', ModelCalls: 4,
+        CallsByRole: { plan: 1, swarm: 2, review: 1 },
+      }],
+    } },
+  });
+  assert.match(get('.workRow').textContent, /4\/5 çağrı/);
+  await click('[data-cmd="studioInspect"]');
+  assert.match(get('#dialog').textContent, /Planlama 1/);
+  assert.match(get('#dialog').textContent, /Uzman 2/);
+  await click('#dialog [data-cmd="close"]');
+  await click('[data-cmd="projectSettings"]');
+  assert.equal(get('#projLimit').value, '5');
+  for (const bad of ['', '-1', '2.7', '201']) {
+    get('#projLimit').value = bad;
+    await click('#dialog [data-cmd="confirm"]');
+    assert.ok(!calls.some((r) => r.Action === 'projectSettings'));
+    assert.match(get('#dialog #dError').textContent, /0.*200/);
+  }
+  get('#projLimit').value = '9';
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).CallLimit, 9);
+});
+
+test('resume merged review explains reused approvals, retest and remaining budget', async (t) => {
+  const { get, click, calls } = await panel(t, {
+    state: { StudioRoot: 'C:\\review', Studio: { CallLimit: 7, Tasks: [{
+      ID: 'verify', Phase: 'başarısız', Task: 'büyük yama', Workspace: 'combined',
+      ReviewChunks: 4, ApprovedChunks: 2, SavedChecks: 1, ModelCalls: 5,
+    }] } },
+  });
+  assert.match(get('.workRow').textContent, /2\/4 bölüm/);
+  await click('[data-cmd="studioResume"]');
+  assert.match(get('#dialog').textContent, /testler yeniden/i);
+  assert.match(get('#dialog').textContent, /değişme/);
+  assert.match(get('#dialog').textContent, /2 çağrı/);
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'studioResume');
+  await click('[data-cmd="studioInspect"]');
+  assert.match(get('#dialog').textContent, /1 inceleme/);
+  assert.ok(get('#dialog [data-cmd="studioRecheck"]'));
+});
+
+
+test('background refresh preserves task ID, keyboard focus and list scroll position', async (t) => {
+  const { get, win, state } = await panel(t, {
+    state: { StudioRoot: 'C:\\one', Studio: { Tasks: [
+      { ID: 'older', Task: 'A', Phase: 'sırada' },
+      { ID: 'newer', Task: 'B', Phase: 'sırada' },
+    ] } },
+  });
+  const target = '[data-cmd="studioInspect"][data-id="older"]';
+  get('#workList').scrollTop = 110;
+  get(target).focus();
+  await win.neonRefresh();
+  assert.equal(win.document.activeElement, get(target));
+  assert.equal(get('#workList').scrollTop, 110);
+  state.Studio.Tasks.shift();
+  await win.neonRefresh();
+  assert.notEqual(win.document.activeElement?.dataset.id, 'newer');
+});
+
+test('task filters reset between projects and support unaccented Turkish search', async (t) => {
+  const { get, click, win, state } = await panel(t, {
+    state: { StudioRoot: 'C:\\one', Studio: { Tasks: [
+      { ID: 'a1', Task: 'GİRİŞ çıkışını doğrula', Phase: 'sırada' },
+      { ID: 'b1', Task: 'Logo', Phase: 'tamamlandı' },
+    ] } },
+  });
+  await click('[data-cmd="studioFilter"][data-filter="sırada"]');
+  const search = get('#taskSearch');
+  search.value = 'giris cikisini';
+  search.dispatchEvent(new win.Event('input', { bubbles: true }));
+  assert.match(get('#workList').textContent, /GİRİŞ/);
+  state.StudioRoot = 'C:\\two';
+  state.Studio = { Tasks: [{ ID: 'c1', Task: 'Dağıtım', Phase: 'tamamlandı' }] };
+  await win.neonRefresh();
+  assert.equal(get('#taskSearch').value, '');
+  assert.equal(get('[data-filter="all"]').getAttribute('aria-pressed'), 'true');
+  assert.match(get('#workList').textContent, /Dağıtım/);
+});
+
+test('system diagnostics run a clearly labelled offline rehearsal without a project or Google login', async (t) => {
+  const { get, win, click, calls } = await panel(t, {
+    state: { Bound: [false, false, false], Busy: true },
+    onPost(r) {
+      if (r.Action === 'studioDoctor') return { checks: [] };
+      if (r.Action === 'rehearse') return {
+        Mode: 'offline', Passed: true, ModelCalls: 0, LocksReleased: true,
+        MissingRecordStopped: true, DurationMs: 407,
+        Sessions: [1, 2, 3].map((Terminal) => ({
+          Terminal, Order: [1, 2, 3], Backup: true, Restored: true, NoReplay: true,
+        })),
+      };
+    },
+  });
+  await click('[data-cmd="studioDoctor"]');
+  const before = calls.length;
+  await click('#dialog [data-cmd="rehearse"]');
+  assert.deepEqual(calls.slice(before).map((r) => Object.keys(r)), [['Action']]);
+  assert.equal(calls.at(-1).Action, 'rehearse');
+  assert.match(get('#dialog').textContent, /çevrimdışı/i);
+  assert.match(get('#dialog').textContent, /407 ms/);
+  assert.match(get('#dialog').textContent, /0 model çağrısı/);
+  assert.equal(win.document.querySelectorAll('#dialog .rehearsalRow').length, 3);
+  assert.match(get('#dialog .rehearsalRow').textContent, /1 → 2 → 3/);
+  await click('#dialog [data-cmd="studioDoctor"]');
+  assert.equal(get('#dTitle').textContent, 'Sistem durumu');
+});
+
+test('local flow asks before running and describes the failed screen without HTML injection', async (t) => {
+  const root = 'C:\\demo';
+  const sample = { ok: false, steps: 8, durationMs: 1250, output: 'C:\\demo\\png',
+    screens: [
+      { name: 'masaustu', width: 1440, height: 960, ok: true, completed: 8 },
+      { name: 'tablet', width: 768, height: 1024, ok: false, completed: 1, failedStep: 2, reason: '<img src=x> öğe yok' },
+      { name: 'mobil', width: 390, height: 844, ok: true, completed: 8 },
+    ] };
+  const { get, click, calls, win } = await panel(t, {
+    state: { StudioRoot: root, Bound: [false, false, false], Studio: {
+      Tasks: [{ ID: 'done1', Phase: 'başarısız', Task: 'arayüz', PageTest: sample }],
+    } },
+    onPost: (r) => r.Action === 'pageFlow' ? sample : undefined,
+  });
+  await click('[data-cmd="studioDoctor"]');
+  await click('#dialog [data-cmd="pageFlow"]');
+  assert.match(get('#dialog').textContent, /neon\.akis\.json/);
+  assert.equal(calls.filter(r => r.Action === 'pageFlow').length, 0);
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'pageFlow');
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(win.document.querySelectorAll('#dialog .flowScreen').length, 3);
+  assert.equal(get('#dialog img'), null);
+  assert.match(get('#dialog').textContent, /Tablet/);
+  assert.match(get('#dialog').textContent, /2\. adım/);
+  assert.match(get('#dialog').textContent, /C:\\demo\\png/);
+  await click('#dialog [data-cmd="close"]');
+  await click('[data-cmd="studioInspect"]');
+  assert.match(get('#dialog').textContent, /2\. adım/);
+  assert.equal(get('#dialog img'), null);
+});
+
+test('project map navigates actual file relationships in memory and searches without a model', async (t) => {
+  const root = 'C:\\demo';
+  const report = {
+    total: 90, scanned: 78, links: 137, limited: true, matched: true,
+    files: [
+      { path: 'src/kota.ts', uses: ['src/saat.ts'], usedBy: ['a/<img src=x>.tsx'], tests: ['src/kota.test.ts'] },
+      { path: 'src/saat.ts', usedBy: ['src/kota.ts'] },
+    ],
+  };
+  const { get, click, calls, win } = await panel(t, {
+    state: { StudioRoot: root, Bound: [false, false, false] },
+    onPost: (r) => r.Action === 'projectMap' ? report : undefined,
+  });
+  await click('[data-cmd="studioDoctor"]');
+  assert.equal(calls.some(r => r.Action === 'projectMap'), false);
+  await click('#dialog [data-cmd="projectMap"]');
+  assert.equal(get('#dTitle').textContent, 'Proje haritası');
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(calls.at(-1).Text, '');
+  assert.equal(win.document.activeElement, get('#mapQuery'));
+  assert.match(get('#dialog').textContent, /137 bağlantı/);
+  assert.match(get('#dialog').textContent, /Kısmi/);
+  assert.match(get('#dialog').textContent, /0 model çağrısı/);
+  assert.equal(get('#dialog img'), null);
+  assert.equal(get('#mapSelected').textContent, 'src/kota.ts');
+  assert.match(get('#mapDetail').textContent, /Testler/);
+  await click('#mapDetail [data-path="src/saat.ts"]');
+  assert.equal(get('#mapSelected').textContent, 'src/saat.ts');
+  assert.equal(calls.filter(r => r.Action === 'projectMap').length, 1);
+  await click('#mapList [data-path="src/kota.ts"]');
+  await click('#mapDetail [data-path="src/kota.test.ts"]');
+  assert.equal(calls.at(-1).Text, 'src/kota.test.ts');
+  get('#mapQuery').value = '  kota süresi  ';
+  get('#mapQuery').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await turn();
+  assert.equal(calls.at(-1).Text, 'kota süresi');
+  assert.equal(calls.at(-1).Root, root);
+});
+
+test('project map empty state is accessible and never browses without a selected project', async (t) => {
+  const empty = await panel(t);
+  await empty.click('[data-cmd="studioDoctor"]');
+  assert.equal(empty.get('#dialog [data-cmd="projectMap"]'), null);
+  const { get, click } = await panel(t, {
+    state: { StudioRoot: 'C:\\empty' },
+    onPost: (r) => r.Action === 'projectMap' ? { total: 0, scanned: 0, links: 0, files: [] } : undefined,
+  });
+  await click('[data-cmd="studioDoctor"]');
+  await click('#dialog [data-cmd="projectMap"]');
+  assert.match(get('#dialog').textContent, /uygun dosya bulunamadı/i);
+});
+
+test('wait notices distinguish estimated and confirmed deadlines and disappear after wake-up', async (t) => {
+  const now = Date.now();
+  const one = { Key: 'wait11', Project: 'C:\\demo', Phase: 'waiting', Kind: 'terminal', Slot: 0,
+    Model: 'gemini', Started: now - 3600000, WaitUntil: now + 600000 };
+  const two = { ...one, Key: 'retry1', WaitEstimated: true, Phase: 'rechecking', WaitUntil: now + 8000 };
+  const { win, state, get, calls } = await panel(t, { state: { Auto: false, Sessions: [one, two] } });
+  const notices = win.document.querySelectorAll('#sessions .jobWait');
+  assert.equal(notices.length, 2);
+  assert.match(get('#sessions').textContent, /Seçili hesap dolu/);
+  assert.match(notices[0].textContent, /Sonraki kontrol/);
+  assert.match(notices[0].textContent, /10 dk/);
+  assert.match(notices[1].textContent, /Tahmini kontrol/);
+  assert.match(get('#sessions').textContent, /Kota doğrulanıyor/);
+  state.Sessions = [{ ...one, Slot: 1, Phase: 'working' }];
+  win.dispatchEvent(new win.Event('focus'));
+  await turn();
+  assert.equal(get('#sessions .jobWait'), null);
+  assert.equal(calls.at(-1).Action, 'state');
+});
+
+
+test('routing uses projected order per group and explains skipped slots without a new query', async (t) => {
+  const until = Date.now() + 1200000;
+  const gem = {
+    policy: 'quota', next: 3, order: [3, 2], slots: [
+      { slot: 1, state: 'cooldown', load: 0, retry_at: until },
+      { slot: 2, state: 'probe', load: 1, weight: 75, measured_at: Date.now() },
+      { slot: 3, state: 'probe', load: 0, weight: 67, measured_at: Date.now() },
+    ],
+  };
+  const other = {
+    policy: 'balanced', next: 2, order: [2, 1, 3],
+    slots: [1, 2, 3].map((slot) => ({ slot, state: 'probe', load: slot === 2 ? 0 : 1 })),
+  };
+  const { get, click, calls, win } = await panel(t, { state: {
+    Routes: [gem, other], Names: ['<img src=x>', '', ''], Bound: [true, true, true],
+    Empty: [[until, 0], [0, 0], [0, 0]],
+  }, cards: [fixture(1, 0, 0.4), fixture(2, 0.8, 0.75), fixture(3, 0.67, 0.7)] });
+  assert.equal(get('#flow .active').textContent.trim(), '03');
+  assert.match(get('#switchText').textContent, /Hesap 3/);
+  assert.deepEqual([...win.document.querySelectorAll('#flow .node')].map((n) => n.textContent.trim()), ['03', '02', '01']);
+  assert.match(get('#flow .cooling').title, /Beklemede/);
+  await click('#flow .active');
+  assert.ok(get('#dialog').open);
+  assert.match(get('#routeDetails').textContent, /1 oturum/);
+  assert.match(get('#routeDetails').textContent, /75/);
+  assert.match(get('#routeDetails').textContent, /eşit yük/i);
+  assert.ok(!get('#routeDetails img'));
+  assert.ok(!get('#routeDetails').textContent.includes('@example'));
+  get('#dialog').close();
+  await click('[data-cmd="other"]');
+  assert.equal(get('#flow .active').textContent.trim(), '02');
+  assert.ok(!get('#flow .cooling'));
+  assert.equal(calls.length, 2);
+});
+
+test('routing avoids claiming an active slot while all accounts wait or state is unavailable', async (t) => {
+  const when = Date.now() + 90000;
+  const plan = { policy: 'circular', order: [], next: 0, retry_at: when, estimated: true,
+    slots: [1, 2, 3].map((slot) => ({ slot, state: slot === 3 ? 'unbound' : 'cooldown',
+      load: 0, retry_at: slot < 3 ? when : 0, estimated: true })) };
+  const { get, click } = await panel(t, { state: { Routes: [plan, plan] } });
+  assert.ok(!get('#flow .active'));
+  assert.match(get('#switchText').textContent, /Tahmini kontrol/);
+  assert.ok(get('#flow [data-cmd="add"]'));
+  await click('#flow [data-cmd="route"]');
+  assert.match(get('#routeDetails').textContent, /Tahmini/);
+  const failed = await panel(t, { state: { Routes: [plan, plan], HubError: true } });
+  assert.ok(!failed.get('#flow .active'));
+  assert.match(failed.get('#switchText').textContent, /okunamadı/);
+});
+
+
+test('a pending session can be inspected without sending a continuation or changing other sessions', async (t) => {
+  const root = 'C:\\demo';
+  const id = '3903c107-cbad-4a01-84aa-391038ce9b23';
+  const uncertain = '4103c107-cbad-4a01-84aa-391038ce9b23';
+  const { get, click, calls } = await panel(t, {
+    state: { Prefs: { Recent: [root], Refresh: 60 } },
+    onPost: (r) => r.Action === 'sessionList' ? [
+      { ID: id, Available: true, Pending: true },
+      { ID: uncertain, Available: true, NeedsCheck: true },
+    ] : undefined,
+  });
+  await click('[data-cmd="sessionList"]');
+  assert.match(get('#dialog').textContent, /Kontrol gerekli/);
+  assert.ok(!get('[data-cmd="sessionOpen"][data-id^="4103"][data-pending="1"]'));
+  await click('[data-cmd="sessionInspect"][data-id^="3903"]');
+  assert.equal(calls.at(-1).Action, 'sessionOpen');
+  assert.equal(calls.at(-1).Value, true);
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(calls.at(-1).Text, id);
+  assert.equal(calls.filter((r) => r.Action === 'sessionOpen').length, 1);
+});
+
+
+test('the project list offers confirmed recovery only for a missing record with a local backup', async (t) => {
+  const root = 'C:\\demo';
+  const id = 'b8ea0e1b-cbad-4a01-84aa-391038ce9b23';
+  const backup = Date.now() - 100000;
+  const { get, click, calls } = await panel(t, {
+    state: { Prefs: { Recent: [root], Refresh: 60 } },
+    onPost: (r) => r.Action === 'sessionList' ? [
+      { ID: id, Available: false, Pending: true, BackupTime: backup },
+      { ID: 'b1c208bc-cbad-4a01-84aa-391038ce9b23', Available: true, BackupTime: Date.now() },
+      { ID: '75edc072-cbad-4a01-84aa-391038ce9b23', Available: false },
+    ] : undefined,
+  });
+  await click('[data-cmd="sessionList"]');
+  assert.match(get('#dialog').textContent, /Yedek var/);
+  assert.ok(!get('[data-cmd="sessionRecover"][data-id^="b1c2"]'));
+  assert.ok(!get('[data-cmd="sessionRecover"][data-id^="75ed"]'));
+  assert.ok(!get('[data-cmd="sessionOpen"][data-id^="b8ea"]'));
+  await click('[data-cmd="sessionRecover"]');
+  assert.match(get('#dialog').textContent, /mesaj gönder/i);
+  assert.equal(calls.filter((x) => x.Action === 'recover').length, 0);
+  await click('#dialog [data-cmd="confirm"]');
+  assert.equal(calls.at(-1).Action, 'recover');
+  assert.equal(calls.at(-1).BackupTime, backup);
+  assert.equal(calls.at(-1).Root, root);
+  assert.equal(calls.at(-1).Text, id);
+});
+
+// The WebView serializes doctorReport and doctorCheck with their Go JSON
+// tags. The outer fix response is an untagged map with Actions and Report.
+test('doctor reads its Windows JSON contract and keeps other repairs actionable after a fix', async (t) => {
+  const doctor = {
+    version: '5.0.0',
+    ready: false,
+    checks: [
+      { id:'handoff', status:'error', label:'Konuşma geçişi', detail:'Hesap 3 · <img src=broken> farklı klasör' },
+      { id:'hooks', status:'warn', label:'CLI kancaları', detail:'Okunamadı', fix:'hooks' },
+      { id:'tray', status:'info', label:'Bildirim simgesi', detail:'kapalı', fix:'tray' },
+    ],
+  };
+  const { click, get, calls } = await panel(t, {
+    onPost(r, state) {
+      if (r.Action === 'studioDoctor') return doctor;
+      if (r.Action === 'studioDoctorFix') return {
+        Actions:['Kancalar düzeltildi'], State:state, Report: { ...doctor, checks: [doctor.checks[0], doctor.checks[2]] },
+      };
+    },
+  });
+  await click('[data-cmd="studioDoctor"]');
+  assert.match(get('#dialog').textContent, /Konuşma geçişi/);
+  assert.match(get('#dialog').textContent, /Hesap 3 · <img src=broken>/);
+  assert.match(get('#dialog').textContent, /5\.0\.0/);
+  assert.ok(!get('#dialog img'));
+  assert.equal(get('#dialog .doctorBadge.error').textContent,'Hata');
+  await click('#dialog [data-fix="hooks"]');
+  assert.equal(calls.at(-1).Text, 'hooks');
+  assert.match(get('#dialog .fixBanner').textContent, /Kancalar düzeltildi/);
+  assert.ok(!get('#dialog [data-fix="hooks"]'));
+  assert.equal(get('#dialog [data-fix="tray"]').disabled, false);
+  assert.equal(get('#dialog [data-fix="all"]').disabled, false);
+});
+
+test('conversation search and status filters are local, accent tolerant and distinguish matching prefixes', async (t) => {
+  const rows = [
+    { ID: '835fa01b-1122-4000-8321-000000000011', Model: 'Gemini-Flash', Available: true, NeedsCheck: true },
+    { ID: '835fa01b-1133-4000-8821-000000000022', Model: 'Test', Available: true, Pending: true },
+    { ID: '4923a700-1133-4000-8821-000000000033', Model: 'Test', Available: false, BackupTime: Date.now() },
+    { ID: '20b3a700-1133-4000-8821-000000000044', Model: 'Test', Available: false },
+    { ID: 'f0b3a700-1133-4000-8821-000000000055', Available: true, Active: true },
+    { ID: 'd0b3a700-1133-4000-8821-000000000066', Available: true },
+  ];
+  const { get, click, calls, win } = await panel(t, {
+    state: { Prefs: { Recent: ['C:\\kod'], Refresh: 60 } },
+    onPost: ({ Action }) => Action === 'sessionList' ? rows : undefined,
+  });
+  await click('[data-cmd="sessionList"]');
+  const before = calls.length;
+  const visible = () => [...win.document.querySelectorAll('.conversationRow:not([hidden])')];
+  const input = get('#sessionSearch');
+  const set = (q) => {
+    input.value = q;
+    input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  };
+  assert.ok(input);
+  assert.equal(win.document.activeElement, input);
+  assert.equal(visible().length, 6);
+  assert.notEqual(visible()[0].querySelector('[data-cmd="copySession"]').textContent,
+    visible()[1].querySelector('[data-cmd="copySession"]').textContent);
+  assert.deepEqual(visible().map((row) => row.dataset.status), ['review','pending','backup','missing','active','ready']);
+  set('  GEMİNİ  ');
+  assert.equal(visible().length, 1);
+  assert.match(visible()[0].textContent, /Kontrol gerekli/);
+  set('acik');
+  assert.match(visible()[0].textContent, /Açık/);
+  set('835fa01b');
+  assert.equal(visible().length, 2);
+  const filter = get('#sessionFilter');
+  filter.value = 'pending';
+  filter.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert.equal(visible().length, 1);
+  assert.equal(visible()[0].querySelector('[data-cmd="sessionOpen"]').dataset.id, rows[1].ID);
+  set('0000000011');
+  assert.equal(visible().length, 0);
+  assert.match(get('#sessionCount').textContent, /0\s*\/\s*6/);
+  await click('#sessionReset');
+  assert.equal(input.value, '');
+  assert.equal(visible().length, rows.length);
+  assert.equal(win.document.activeElement, input);
+  assert.equal(calls.length, before);
+});
+
+test('copying a session uses the complete ID only and offers manual selection if clipboard is blocked', async (t) => {
+  const id = 'aa002020-1122-4000-abcd-123456789abc';
+  const { get, click, win, calls } = await panel(t, {
+    state: { Prefs: { Recent: ['C:\\ornek'], Refresh: 60 } },
+    onPost: ({ Action }) => Action === 'sessionList' ? [{ ID: id, Available: true, Pending: true }] : undefined,
+  });
+  let value = '', denied = false;
+  Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: async (s) => {
+    if (denied) throw new Error('permission denied');
+    value = s;
+  } } });
+  await click('[data-cmd="sessionList"]');
+  const before = calls.length;
+  await click('[data-cmd="copySession"]');
+  assert.equal(value, id);
+  assert.match(get('#sessionCopyStatus').textContent, /kopyalandı/);
+  denied = true;
+  await click('[data-cmd="copySession"]');
+  const fallback = get('#sessionManual');
+  assert.equal(fallback.value, id);
+  assert.ok(!fallback.hidden && fallback.readOnly);
+  assert.equal(win.document.activeElement, fallback);
+  assert.equal(fallback.selectionEnd - fallback.selectionStart, id.length);
+  assert.equal(calls.length, before);
+  assert.ok(get('#dialog').open);
+});
+
+test('ambiguous conversation prefixes stay distinct in both confirmation dialogs', async (t) => {
+  const first = 'bb002020-1111-4000-abcd-123456789abc';
+  const other = 'bb002020-2222-4000-abcd-123456789abc';
+  const { get, click, calls } = await panel(t, {
+    state: { Prefs: { Recent: ['C:\\ornek'], Refresh: 60 } },
+    onPost: ({ Action }) => Action === 'sessionList' ? [
+      { ID: first, Available: true, Pending: true },
+      { ID: other, Available: false, BackupTime: Date.now() },
+    ] : undefined,
+  });
+  for (const [cmd, id] of [['sessionOpen', first], ['sessionRecover', other]]) {
+    await click('[data-cmd="sessionList"]');
+    await click('[data-cmd="' + cmd + '"][data-id="' + id + '"]');
+    assert.ok(get('#dialog').textContent.includes(id));
+    await click('#dialog [data-cmd="close"]');
+  }
+  assert.ok(!calls.some(({ Action }) => ['sessionOpen','recover'].includes(Action)));
+});
+
+test('unfinished conversations beyond the usual history window are searchable and still require confirmation', async (t) => {
+  const rows = Array.from({ length: 72 }, (_, i) => ({
+    ID: i.toString(16).padStart(8, '0') + '-ff12-4321-8abc-987654321000',
+    Available: true, Pending: true,
+  }));
+  const { get, click, calls, win } = await panel(t, {
+    state: { Prefs: { Recent: ['C:\\demo'], Refresh: 60 } },
+    onPost: ({ Action }) => Action === 'sessionList' ? rows : undefined,
+  });
+  await click('[data-cmd="sessionList"]');
+  assert.match(get('#sessionCount').textContent, /72\s*\/\s*72/);
+  const id = rows.at(-1).ID;
+  const input = get('#sessionSearch');
+  input.value = id;
+  input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  assert.match(get('#sessionCount').textContent, /1\s*\/\s*72/);
+  await click('.conversationRow:not([hidden]) [data-cmd="sessionOpen"]');
+  assert.ok(get('#dialog').textContent.includes(id.slice(0, 8)));
+  await click('#dialog [data-cmd="close"]');
+  assert.ok(!calls.some(({ Action }) => Action === 'sessionOpen'));
+});
+
+async function pluginPanel(t) {
+  const host = new JSDOM('<iframe></iframe>', {
+    runScripts: 'dangerously',
+    url: 'https://app.example.invalid',
+  });
+  t.after(() => host.window.close());
+  const pane = host.window.document.querySelector('iframe').contentWindow;
+  const sent = [];
+  host.window.postMessage = (msg) => sent.push(msg);
+  pane.document.open();
+  pane.document.write(read('../extras/antigravity-app/panel.html'));
+  pane.document.close();
+  const receive = (data, source = host.window) => pane.dispatchEvent(new pane.MessageEvent('message', {
+    source, data: { jsonrpc: '2.0', ...data },
+  }));
+  const hello = sent.find((m) => m.method === 'ui/initialize');
+  assert.ok(hello);
+  receive({ id: hello.id, result: {} });
+  await turn();
+  return { pane, sent, receive };
+}
+
+test('Antigravity plugin displays trace quota, confirmed zero and unknown independently', async (t) => {
+  const { pane, sent, receive } = await pluginPanel(t);
+  const result = {
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: {
+      active: 1, ready: true, automatic: true,
+      accounts: [
+        { slot: 1, ready: true, short: '<1%', weekly: '45%' },
+        { slot: 2, ready: true, empty: true, short: '0%', weekly: '<1%' },
+        { slot: 3, ready: false, short: '—', weekly: '—' },
+      ],
+    } },
+  };
+  const texts = () => [...pane.document.querySelectorAll('#accounts .meter span')].map((e) => e.textContent);
+  receive(result, pane);
+  assert.deepEqual(texts(), Array(6).fill('—'));
+  receive(result);
+  assert.deepEqual(texts(), ['<%1', '%45', '%0', '<%1', '—', '—']);
+  const bars = pane.document.querySelectorAll('#accounts progress');
+  assert.equal(bars[0].getAttribute('aria-valuetext'), '%1’den az');
+  assert.equal(bars[0].hasAttribute('value'), false);
+  assert.equal(bars[2].value, 0);
+  assert.equal(bars[2].getAttribute('aria-valuetext'), '%0');
+  assert.equal(bars[5].getAttribute('aria-valuetext'), 'Bilinmiyor');
+  assert.ok(!sent.some((msg) => msg.method === 'tools/call'));
+});
+
+test('plugin queue moves the right job and retains position across pages', async (t) => {
+  const { pane, sent, receive } = await pluginPanel(t);
+  const $ = (id) => pane.document.getElementById(id);
+  const update = () => $('queueProject').dispatchEvent(new pane.Event('input'));
+  const reply = async (payload) => {
+    const msg = sent.at(-1);
+    assert.equal(msg.params.name, 'neon_kuyruk');
+    receive({ id: msg.id, result: { structuredContent: payload } });
+    await turn();
+  };
+  const job = (n, position) => ({
+    id: '20261227-140000-' + String(n).padStart(10, '0'), phase: 'sırada', position, agents: 2,
+    branch_only: n === 2, call_limit: 3, model_calls: 0,
+  });
+  const first = job(1, 1), second = job(2, 2), ninth = job(9, 9);
+  const page = (n, tasks) => ({ tasks, page: n, pages: 2, total: 9 });
+  const changes = () => [...$('queueList').querySelectorAll('.queueItem button')];
+  $('queueTab').click();
+  $('queueProject').value = 'C:\\Projects\\sample';
+  update();
+  $('queueCheck').click();
+  await reply(page(1, [first, second]));
+  assert.equal(changes().length, 1);
+  assert.equal(changes()[0].disabled, false);
+  assert.match($('queueList').textContent, /Ayrı dal/);
+  assert.match($('queueList').textContent, /0\/3/);
+  assert.match($('queueState').textContent, /9 görev/);
+  assert.equal($('queuePrev').disabled, true);
+  assert.equal($('queueNext').disabled, false);
+  $('queueNext').click();
+  assert.equal(sent.at(-1).params.arguments.page, 2);
+  assert.equal(changes()[0].disabled, true);
+  await reply(page(2, [ninth]));
+  assert.equal($('queueNext').disabled, true);
+  assert.equal($('queuePrev').disabled, false);
+  assert.equal(changes().length, 1, 'first job on page 2 can still advance');
+  changes()[0].click();
+  const command = sent.at(-1).params.arguments;
+  assert.equal(command.action, 'move');
+  assert.equal(command.id, ninth.id);
+  assert.equal(command.direction, 'one');
+  await reply({ id: ninth.id, message: 'Sıra güncellendi' });
+  assert.equal(sent.at(-1).params.arguments.action, 'status');
+  assert.equal(sent.at(-1).params.arguments.id, ninth.id);
+  await reply(page(1, [first, { ...ninth, position: 8 }]));
+  assert.match($('queueState').textContent, /Sıra güncellendi/);
+  assert.equal($('queuePrev').disabled, true);
+  assert.equal($('queueNext').disabled, false);
+  const current = $('queueList').querySelector('[aria-current="true"]');
+  assert.ok(current, 'moved row remains visible and announces its new position');
+  assert.ok(current.textContent.includes(ninth.id));
+  assert.equal(pane.document.activeElement, current);
+  const detached = changes()[0];
+  const before = sent.length;
+  $('queueProject').value = 'C:\\Projects\\other';
+  update();
+  assert.equal($('queueList').textContent, '');
+  assert.equal($('queuePages').hidden, true);
+  detached.click();
+  assert.equal(sent.length, before, 'a previous project button must never move another project’s task');
+});
+
+test('plugin queue confirms a successful add even if the refresh is interrupted', async (t) => {
+  const { pane, sent, receive } = await pluginPanel(t);
+  const $ = (id) => pane.document.getElementById(id);
+  $('queueTab').click();
+  $('queueProject').value = 'C:\\Projects\\sample';
+  $('queueTask').value = 'Local queue simulation';
+  $('queueTask').dispatchEvent(new pane.Event('input'));
+  $('queueAdd').click();
+  assert.equal(sent.at(-1).params.arguments.action, 'add');
+  const id = '20261227-140000-0123456789';
+  receive({ id: sent.at(-1).id, result: { structuredContent: { id, message: 'Sıraya eklendi' } } });
+  await turn();
+  assert.equal(sent.at(-1).params.arguments.id, id);
+  receive({ id: sent.at(-1).id, error: { code: -32000, message: 'Offline' } });
+  await turn();
+  assert.match($('queueState').textContent, /Sıraya eklendi/);
+  assert.match($('queueState').textContent, /yenilenemedi/);
+  assert.equal($('queueTask').value, '');
+  assert.equal(sent.filter((msg) => msg.params?.arguments?.action === 'add').length, 1);
+  assert.equal($('queueCheck').disabled, false);
+});

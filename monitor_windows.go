@@ -179,6 +179,30 @@ func (a *App) monitor() monitorState {
 		if list, _, e := a.liveView(); e == nil && len(list) > 0 {
 			s.Headline = fmt.Sprintf("%d oturum çalışıyor", len(list))
 			s.Detail = fmt.Sprintf("Başlangıç hesabı %d • Ayrıntılar Hesap Merkezi’nde", a.cfg.Active)
+			waitingCount := 0
+			var earliest LiveSession
+			for _, job := range list {
+				if job.Phase != "waiting" && job.Phase != "rechecking" {
+					continue
+				}
+				waitingCount++
+				if job.WaitUntil > 0 && (earliest.WaitUntil == 0 || job.WaitUntil < earliest.WaitUntil) {
+					earliest = job
+				}
+			}
+			if waitingCount != 0 {
+				s.Headline = fmt.Sprintf("%d oturum kota bekliyor", waitingCount)
+				if waitingCount < len(list) {
+					s.Headline = fmt.Sprintf("%d/%d oturum kota bekliyor", waitingCount, len(list))
+				}
+				if earliest.WaitUntil > 0 {
+					label := "Sonraki kontrol"
+					if earliest.WaitEstimated {
+						label = "Tahmini kontrol"
+					}
+					s.Detail = label + " • " + time.UnixMilli(earliest.WaitUntil).Local().Format("02.01 15:04:05")
+				}
+			}
 		}
 	}
 	return s

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type turnResult struct {
@@ -42,9 +44,20 @@ func readTurn(src io.Reader, stdout, progress io.Writer) Outcome {
 // An optional observer can reject a media turn before its answer is used.
 // Only the CLI's final result determines success or quota exhaustion.
 func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent) error) Outcome {
+	return scanExpectedTurn(src, stdout, progress, "", observe)
+}
+
+// Validate each envelope before any observer can claim a lease, accept a
+// media read or print text. A resume may receive a quota error before init,
+// but a successful result must belong to the requested conversation.
+func scanExpectedTurn(src io.Reader, stdout, progress io.Writer, expected string, observe func(turnEvent) error) Outcome {
 	var o Outcome
 	var final *turnResult
-	printed := false
+	printed, initialized := false, false
+	reject := func() Outcome {
+		o.Err = errors.New("beklenmeyen CLI akışı veya konuşma kimliği. Güvenlik için iş tekrarlanmadı")
+		return o
+	}
 	scan := bufio.NewScanner(src)
 	scan.Buffer(make([]byte, 64*1024), 64*1024*1024)
 	for scan.Scan() {
@@ -52,9 +65,38 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 		if len(bytes.TrimSpace(scan.Bytes())) == 0 {
 			continue
 		}
-		if json.Unmarshal(scan.Bytes(), &event) != nil || final != nil {
-			o.Err = errors.New("beklenmeyen CLI akışı. Güvenlik için iş tekrarlanmadı")
-			continue
+		if final != nil || json.Unmarshal(scan.Bytes(), &event) != nil ||
+			(event.Event == "result") != (event.Result != nil) ||
+			event.Event == "" && event.Status != "ERROR" {
+			return reject()
+		}
+		if event.Event == "init" {
+			if initialized || event.ID == "" {
+				return reject()
+			}
+			initialized = true
+		}
+		candidate := event.ID
+		if event.Result != nil && event.Result.ID != "" {
+			if candidate != "" && !strings.EqualFold(candidate, event.Result.ID) {
+				return reject()
+			}
+			candidate = event.Result.ID
+		}
+		if candidate != "" {
+			if !conversationID.MatchString(candidate) || o.ID != "" && !strings.EqualFold(o.ID, candidate) ||
+				expected != "" && !strings.EqualFold(expected, candidate) {
+				return reject()
+			}
+			if o.ID == "" {
+				o.ID = candidate
+			}
+			if expected != "" {
+				o.ID = expected
+			}
+		}
+		if expected != "" && o.ID == "" && (event.Event == "step_update" || event.Result != nil && event.Result.Status != "ERROR") {
+			return reject()
 		}
 		if observe != nil {
 			if err := observe(event); err != nil {
@@ -62,8 +104,6 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 			}
 		}
 		switch event.Event {
-		case "init":
-			o.ID = event.ID
 		case "step_update":
 			switch event.Step.Type {
 			case "user_input":
@@ -72,7 +112,7 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 				o.Progress = true
 				o.Tool = true
 				if event.Step.State == "ACTIVE" && event.Step.Tool != "" {
-					fmt.Fprintf(progress, "  ↳ %s\n", event.Step.Tool)
+					fmt.Fprintf(progress, "  ↳ %s\n", streamLabel(event.Step.Tool))
 				}
 			case "agent_response":
 				o.Progress = true
@@ -93,19 +133,9 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 		o.Err = err
 		return o
 	}
-	if o.Err != nil {
-		return o
-	}
 	if final == nil {
 		o.Err = errors.New("CLI sonuç bildirmeden kapandı. Görev tekrarlanmadı")
 		return o
-	}
-	if final.ID != "" {
-		if o.ID != "" && o.ID != final.ID {
-			o.Err = errors.New("konuşma kimliği değişti")
-			return o
-		}
-		o.ID = final.ID
 	}
 	if final.Status == "SUCCESS" {
 		if !printed {
@@ -118,9 +148,18 @@ func scanTurn(src io.Reader, stdout, progress io.Writer, observe func(turnEvent)
 	} else if final.Status == "ERROR" && final.Error != "" {
 		o.Message = final.Error
 	} else {
-		o.Err = fmt.Errorf("tur durduruldu (%s)", final.Status)
+		o.Err = fmt.Errorf("tur durduruldu (%s)", streamLabel(final.Status))
 	}
 	return o
+}
+
+func streamLabel(value string) string {
+	return short(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, value), 96)
 }
 
 // Some AGY builds emit the same structured answer in more than one
@@ -176,7 +215,9 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	if err = cmd.Start(); err != nil {
 		return Outcome{Err: err}
 	}
-	defer trackWorker(lifetime, cmd)()
+	ctx, cancel := context.WithCancel(lifetime)
+	defer cancel()
+	defer trackWorker(ctx, cmd)()
 	destination := out
 	var finalAnswer string
 	var planDraft bytes.Buffer
@@ -184,7 +225,7 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 	if structured {
 		out = &planDraft
 	}
-	r := scanTurn(pipe, out, os.Stderr, func(e turnEvent) error {
+	r := scanExpectedTurn(pipe, out, os.Stderr, o.ID, func(e turnEvent) error {
 		if structured && e.Result != nil {
 			finalAnswer = e.Result.Response
 		}
@@ -196,7 +237,7 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 				return err
 			}
 			if o.role == "" && a.saved(e.ID) && !o.Pending {
-				_ = a.bookmark(Bookmark{ID: e.ID, Model: o.Model})
+				_ = a.bookmark(o.bookmarkFor(e.ID, o.Model, false, Outcome{}))
 			}
 		}
 		if e.Event == "step_update" {
@@ -209,6 +250,7 @@ func (a *App) printTurn(n int, o Options, out io.Writer) Outcome {
 		return nil
 	})
 	if r.Err != nil {
+		cancel()
 		_ = pipe.Close()
 	}
 	wait := cmd.Wait()

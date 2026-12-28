@@ -56,11 +56,43 @@ type Dashboard struct {
 	edit     sync.Mutex
 	refresh  sync.Mutex
 	review   sync.Mutex
+	proving  sync.Mutex
+	pages    sync.Mutex
+	mapping  sync.Mutex
 	reviewer swarmAgent
 }
 
+func (a *App) selectedProject(root string) (string, error) {
+	recent := a.preferences().Recent
+	if len(recent) != 0 && root != "" {
+		if current := resolveProject(recent[0]); strings.EqualFold(current, root) {
+			return current, nil
+		}
+	}
+	return "", errors.New("proje klasörünü yeniden seçin")
+}
+
 func (d *Dashboard) handle(r Request) (any, error) {
+	// The rehearsal deliberately operates without loading a user account.
+	if r.Action == "rehearse" {
+		if !d.proving.TryLock() {
+			return nil, errors.New("bir geçiş provası zaten çalışıyor")
+		}
+		defer d.proving.Unlock()
+		return rehearse()
+	}
 	a := d.base
+	if r.Action == "studioReview" {
+		release, err := a.sessionLock()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	// Resolve only local 8.3 aliases, never a symlink or a remote share.
+	if strings.Contains(r.Root, "~") {
+		r.Root = longPathSpelling(r.Root)
+	}
 	if err := a.load(); err != nil {
 		return nil, err
 	}
@@ -73,6 +105,35 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		}
 		defer d.refresh.Unlock()
 		return a.snapshot()
+	}
+	if r.Action == "sessionList" {
+		c, e := a.selectedHistory(r.Root)
+		if e != nil {
+			return nil, e
+		}
+		return c.sessionChoices()
+	}
+	if r.Action == "projectMap" {
+		if !d.mapping.TryLock() {
+			return nil, errors.New("proje haritası hazırlanıyor")
+		}
+		defer d.mapping.Unlock()
+		root, err := a.selectedProject(r.Root)
+		if err != nil {
+			return nil, err
+		}
+		return projectMapQuery(root, r.Text)
+	}
+	if r.Action == "pageFlow" {
+		if !d.pages.TryLock() {
+			return nil, errors.New("yerel tarayıcı testi sürüyor")
+		}
+		defer d.pages.Unlock()
+		root, e := a.selectedProject(r.Root)
+		if e != nil {
+			return nil, e
+		}
+		return a.flowPreview(root)
 	}
 	if r.Action == "studioDoctor" {
 		if recent := a.preferences().Recent; len(recent) > 0 && r.Root != "" && strings.EqualFold(resolveProject(recent[0]), r.Root) {
@@ -161,7 +222,7 @@ func (d *Dashboard) handle(r Request) (any, error) {
 		}
 		_ = a.load()
 		return map[string]any{"Actions": res.Actions, "Report": res.Report, "State": a.state()}, nil
-	case "studioAdd", "studioUndo", "studioRun", "studioPause", "studioCancel", "studioRestore", "studioRecheck", "studioRetry", "studioClean", "studioEdit", "studioMove", "studioPrune", "studioBranchApply", "studioBranchDelete", "studioTemplateSave", "studioTemplateDelete":
+	case "studioAdd", "studioUndo", "studioRun", "studioPause", "studioCancel", "studioRestore", "studioRecheck", "studioResume", "studioUnpause", "studioRetry", "studioClean", "studioEdit", "studioMove", "studioPrune", "studioBranchApply", "studioBranchDelete", "studioTemplateSave", "studioTemplateDelete":
 		recent := a.preferences().Recent
 		if len(recent) == 0 || r.Root == "" || !strings.EqualFold(repository(recent[0]), r.Root) {
 			return nil, errors.New("Git projesini yeniden seçin")
@@ -206,6 +267,24 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			err = a.queue([]string{"iptal", r.Text})
 		case "studioRestore":
 			err = a.restoreRun(r.Text)
+		case "studioUnpause":
+			err = a.alter(func(b *board) error { b.Paused = false; return nil })
+		case "studioResume":
+			if !checkpointID.MatchString(r.Text) {
+				return nil, errors.New("geçersiz görev")
+			}
+			b, e := a.view()
+			if e != nil {
+				return nil, e
+			}
+			if b.Paused || b.Blocked {
+				return nil, errors.New("otomasyon kapalı veya kuyruk duraklatıldı")
+			}
+			t := b.find(r.Text)
+			if t == nil || (!t.WorkersPending && (t.Workspace == "" || len(t.Files) > 0)) || t.Owner != "" || (t.Phase != "başarısız" && t.Phase != "kesildi") {
+				return nil, errors.New("yarım kalan bir uzman görevi gerekli")
+			}
+			err = a.child(a.cwd, false, "_project", "kuyruk", "surdur", r.Text)
 		case "studioRecheck":
 			if !checkpointID.MatchString(r.Text) {
 				return nil, errors.New("geçersiz görev")
@@ -228,6 +307,9 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			if !slices.Contains([]string{"", "genel", "normal", "atla"}, r.Text) {
 				return nil, errors.New("geçersiz izin ayarı")
 			}
+			if r.CallLimit != nil && (*r.CallLimit < 0 || *r.CallLimit > maxCallLimit) {
+				return nil, errors.New("çağrı sınırı 0–200 olmalı")
+			}
 			if r.DefaultAgents != nil && (*r.DefaultAgents < 0 || *r.DefaultAgents > slots) {
 				return nil, errors.New("uzman sayısı 1, 2, 3 veya otomatik olmalı")
 			}
@@ -243,6 +325,9 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			err = a.alter(func(b *board) error {
 				if r.Text != "" {
 					b.Permission = r.Text
+				}
+				if r.CallLimit != nil {
+					b.CallLimit = *r.CallLimit
 				}
 				if r.DefaultAgents != nil {
 					b.DefaultAgents = *r.DefaultAgents
@@ -358,7 +443,25 @@ func (d *Dashboard) handle(r Request) (any, error) {
 			}
 			err = a.savePrefs(prefs)
 		}
+	case "sessionOpen":
+		c, e := a.selectedHistory(r.Root)
+		if e != nil {
+			return nil, e
+		}
+		err = c.openSessionChoice(r.Text, r.Value)
 	case "recover":
+		if r.Root != "" || r.BackupTime != 0 {
+			c, e := a.selectedHistory(r.Root)
+			if e != nil {
+				return nil, e
+			}
+			if !conversationID.MatchString(r.Text) || r.BackupTime <= 0 || c.backupTimeHere(r.Text) != r.BackupTime {
+				return nil, errors.New("yedek veya konuşma değişti. Proje konuşmalarını yeniden açın")
+			}
+			if _, e = c.selectBookmark(r.Text); e != nil {
+				return nil, e
+			}
+		}
 		err = a.launchRecovery(r.Text)
 	case "launch":
 		err = a.launchProject(r.Value)

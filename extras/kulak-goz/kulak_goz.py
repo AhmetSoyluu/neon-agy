@@ -794,7 +794,7 @@ def tek_cagri(neon, model, istem, cwd, dosya, zaman_asimi, kesit=False):
     kayit = {"durum": "tamam" if tamam else "hata", "hesap": sonuc.get("Slot"),
              "okundu": tamam, "yanit": sonuc.get("Response") if tamam else None,
              "kullanim": sonuc.get("Usage"), "sure_sn": round(time.monotonic() - t0, 1),
-             "model": model, "kota": bool(sonuc.get("Exhausted"))}
+             "model": sonuc.get("Model") or model, "kota": bool(sonuc.get("Exhausted"))}
     if not tamam:
         kayit["hata"] = hata or "Neon dosyanın okunduğunu doğrulayamadı."
     if kanit:
@@ -913,8 +913,9 @@ def _hucre(metin):
 
 
 def bulgular_md(rapor):
+    modeller = ", ".join(rapor.get("modeller") or [rapor["model"]])
     satirlar = [f"# Bulgular: {Path(rapor['kaynak']).name}", "",
-                f"- İstek: {rapor['istek']}", f"- Model: {rapor['model']}",
+                f"- İstek: {rapor['istek']}", f"- Model: {modeller}",
                 f"- Tarih: {rapor['olusturma']}",
                 f"- Dilim: {len(rapor['dilimler'])}, bulgu: {len(rapor['bulgular'])}", ""]
     if "baslangic" in rapor and "bitis" in rapor:
@@ -1078,6 +1079,8 @@ def incele(komut, args, video=None):
         aralik = f"{sure_metni(dilim['baslangic'])}-{sure_metni(dilim['bitis'])}"
         satir = {"no": dilim["no"], "aralik": aralik, "durum": kayit.get("durum", "hata"),
                  "onbellek": atlandi, "hesap": kayit.get("hesap"), "okundu": kayit.get("okundu", False)}
+        if isinstance(kayit.get("model"), str) and kayit["model"]:
+            satir["model"] = kayit["model"]
         if kayit.get("kanit"):
             satir["kanit"] = dict(kayit["kanit"])
             if tur == "ses":
@@ -1100,6 +1103,11 @@ def incele(komut, args, video=None):
     rapor = {"surum": 1, "kaynak": plan["kaynak"], "tur": tur, "istek": istek_adi, "model": model,
              "dil": args.dil, "tarz": bool(tarz), "olusturma": datetime.now().isoformat(timespec="seconds"),
              "token": token, "dilimler": dilim_raporu, "bulgular": birlestir(tum)}
+    modeller = sorted({d["model"] for d in dilim_raporu if d.get("model") and d.get("okundu")})
+    if modeller:
+        rapor["modeller"] = modeller
+        if len(modeller) == 1:
+            rapor["model"] = modeller[0]
     basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
     if video:
         rapor.update(youtube_ozeti(plan))
@@ -1421,6 +1429,7 @@ def komut_kontrol(args):
     rapor = kontrol_raporu(model)
     engel = [r["ad"] for r in rapor if r["zorunlu"] and r["durum"] != "tamam"]
     if args.json:
+        model = next((r["ayrinti"] for r in rapor if r["ad"] == "model"), model)
         print(json.dumps({"kontroller": rapor, "ozet": {"tamam": not engel, "engel": engel, "model": model}},
                          ensure_ascii=False, indent=1))
     else:

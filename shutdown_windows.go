@@ -127,6 +127,16 @@ func stopChild(job, process windows.Handle) {
 // Call immediately after Start and release after Wait. The extra handle
 // stays valid until any concurrent exit callback has returned.
 func trackWorker(ctx context.Context, cmd *exec.Cmd) func() {
+	return trackProcess(ctx, cmd, false)
+}
+
+// Only a disposable preview owns all of its children. Normal agy sessions
+// may intentionally leave a server running and must retain that behavior.
+func trackPreview(ctx context.Context, cmd *exec.Cmd) func() {
+	return trackProcess(ctx, cmd, true)
+}
+
+func trackProcess(ctx context.Context, cmd *exec.Cmd, disposable bool) func() {
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
 	if err != nil {
 		stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
@@ -143,6 +153,11 @@ func trackWorker(ctx context.Context, cmd *exec.Cmd) func() {
 			<-done
 		}
 		if job != 0 {
+			// Wait has returned. Release helpers left behind by this
+			// specific browser, including its metrics file writer.
+			if disposable {
+				_ = windows.TerminateJobObject(job, 0)
+			}
 			windows.CloseHandle(job)
 		}
 		windows.CloseHandle(h)

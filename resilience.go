@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -13,6 +14,17 @@ var connectionError = regexp.MustCompile("(?i)(connection (reset|refused|timed o
 
 func transientFailure(msg string) bool {
 	return !unrelatedPattern.MatchString(msg) && !quotaError(msg, true) && connectionError.MatchString(msg)
+}
+
+func (o Options) checkInterrupt() error {
+	select {
+	case <-lifetime.Done():
+		return lifetime.Err()
+	case <-o.interrupt:
+		return context.Canceled
+	default:
+		return nil
+	}
 }
 
 func pause(ctx context.Context, interrupt <-chan struct{}, delay time.Duration) error {
@@ -28,68 +40,141 @@ func pause(ctx context.Context, interrupt <-chan struct{}, delay time.Duration) 
 	}
 }
 
-// A missing login, malformed usage or account mismatch is not a quota wait.
-func (a *App) allFull(model string) (time.Time, bool) {
-	_, deadlines, e := a.liveView()
-	if e != nil {
-		return time.Time{}, false
-	}
-	g := 0
-	if group(model) == "3p" {
-		g = 1
-	}
-	var next time.Time
-	for i, id := range a.cfg.IDs {
-		if id == "" || a.cfg.Manual && i+1 != a.cfg.Active {
-			continue
+// Only sleep for a known quota stop on every eligible account.
+// A missing login or an offline quota service isn't an exhausted account.
+func (a *App) waitWindow(model string) (until time.Time, estimated bool, ok bool) {
+	e := a.hub(func(h *hubState) bool {
+		now := time.Now().UnixMilli()
+		for i, id := range a.cfg.IDs {
+			if id == "" || a.cfg.Manual && i+1 != a.cfg.Active {
+				continue
+			}
+			k := a.quotaKey(i+1, model)
+			at := h.Empty[k]
+			if at <= now {
+				until = time.Time{}
+				return false
+			}
+			if until.IsZero() || at < until.UnixMilli() {
+				until, estimated = time.UnixMilli(at), h.Estimated[k]
+			}
 		}
-		t := time.UnixMilli(deadlines[i][g])
-		if !t.After(time.Now()) {
-			return time.Time{}, false
-		}
-		if next.IsZero() || t.Before(next) {
-			next = t
-		}
-	}
-	return next, !next.IsZero()
+		return false
+	})
+	return until, estimated, e == nil && !until.IsZero()
 }
 
-func (a *App) chooseWithWait(p *Pool, o Options, inspect func(int, string) Account) (int, error) {
-	probe := verifiedUsage(inspect)
+// Re-evaluate wall time and local deadlines after sleep/hibernate. Reading
+// the hub once a minute does not poll the provider or spend model quota.
+func (a *App) waitForReset(o Options, until time.Time, estimated bool) error {
 	for {
-		n, e := a.nextSlot(p, o.Model, inspect)
-		if e == nil || !o.waitQuota {
-			return n, e
+		if a.job.WaitUntil != until.UnixMilli() || a.job.WaitEstimated != estimated {
+			a.job.Slot = 0
+			a.setProgress("waiting", o.Model, until.UnixMilli(), estimated)
+			label := "Sonraki kontrol"
+			if estimated {
+				label = "Tahmini kontrol"
+			}
+			fmt.Fprintf(a.turnWriter(), "\n  Neon • Kota bekleniyor. %s %s. Ctrl+C ile durdurabilirsiniz.\n", label, until.Local().Format("02.01 15:04:05"))
 		}
-		until, ok := a.allFull(o.Model)
+		delay := time.Until(until) + 200*time.Millisecond
+		if err := pause(lifetime, o.interrupt, min(delay, time.Minute)); err != nil {
+			return err
+		}
+		if !time.Now().Before(until) {
+			return nil
+		}
+		var ok bool
+		until, estimated, ok = a.waitWindow(o.Model)
 		if !ok {
-			return 0, e
+			return nil
 		}
-		a.job.Slot = 0
-		a.progress("waiting", o.Model)
-		fmt.Fprintf(os.Stderr, "\n  Neon • Kota bekleniyor. Sonraki kontrol %s. Ctrl+C ile durdurabilirsiniz.\n", until.Local().Format("02.01 15:04:05"))
-		if err := pause(lifetime, o.interrupt, time.Until(until)+200*time.Millisecond); err != nil {
+	}
+}
+
+var errUsageUnconfirmed = errors.New("kota doğrulanamadı")
+
+func (a *App) chooseWithWait(p *Pool, o Options, inspect func(int, string) Account) (int, error) {
+	verify := verifiedUsage(inspect)
+	afterWait := false
+	failures := 0
+	for {
+		if err := o.checkInterrupt(); err != nil {
 			return 0, err
 		}
+		read := inspect
+		if afterWait {
+			read = verify
+		}
+		unconfirmed := false
+		probe := func(n int, m string) Account {
+			if err := o.checkInterrupt(); err != nil {
+				return Account{err: err}
+			}
+			v := read(n, m)
+			if err := o.checkInterrupt(); err != nil {
+				return Account{err: err}
+			}
+			if errors.Is(v.err, errUsageUnconfirmed) {
+				unconfirmed = true
+			}
+			return v
+		}
+		n, e := a.nextSlot(p, o.Model, probe)
+		if e == nil || !o.waitQuota || errors.Is(e, context.Canceled) {
+			return n, e
+		}
+		until, estimated, ok := a.waitWindow(o.Model)
+		switch {
+		case ok:
+			if err := a.waitForReset(o, until, estimated); err != nil {
+				return 0, err
+			}
+			failures = 0
+		case unconfirmed:
+			// Retry status reads only. Never re-submit the user's work.
+			if o.noRetry || failures >= 2 {
+				return 0, errUsageUnconfirmed
+			}
+			delay := [2]time.Duration{2 * time.Second, 8 * time.Second}[failures]
+			failures++
+			a.job.Slot = 0
+			a.setProgress("rechecking", o.Model, time.Now().Add(delay).UnixMilli(), true)
+			fmt.Fprintf(a.turnWriter(), "  Neon • Kota bilgisi alınamadı. %d saniye sonra yeniden kontrol edilecek (%d/2).\n", int(delay.Seconds()), failures)
+			if err := pause(lifetime, o.interrupt, delay); err != nil {
+				return 0, err
+			}
+		case !afterWait && !p.earliest.IsZero() && !time.Now().Before(p.earliest):
+			// A deadline expired while another account was being checked.
+		default:
+			return 0, e
+		}
+		afterWait = true
 		*p = a.accountPool()
-		// After a wait, insist on a positive usage reading before dispatch.
-		inspect = probe
 	}
+}
+
+func (q Quota) confirmedPositive() bool {
+	positive := false
+	for _, b := range []*Bucket{q.Short, q.Weekly} {
+		if b == nil || b.Disabled {
+			continue
+		}
+		if b.Fraction == nil || *b.Fraction <= 0 || *b.Fraction > 1 {
+			return false
+		}
+		positive = true
+	}
+	return positive
 }
 
 func verifiedUsage(fn func(int, string) Account) func(int, string) Account {
 	return func(n int, m string) Account {
 		x := fn(n, m)
 		if x.err == nil {
-			x.err = x.usageErr
-			positive := false
-			for _, bucket := range []*Bucket{x.q.Short, x.q.Weekly} {
-				if bucket != nil && !bucket.Disabled && bucket.Fraction != nil && *bucket.Fraction > 0 {
-					positive = true
-				}
-			}
-			if hit, _ := x.q.exhausted(); x.err == nil && !positive && !hit {
-				x.err = fmt.Errorf("kota doğrulanamadı")
+			hit, _ := x.q.exhausted()
+			if x.usageErr != nil || !hit && !x.q.confirmedPositive() {
+				x.err = errUsageUnconfirmed
 			}
 		}
 		return x
@@ -101,6 +186,9 @@ const reconnectPrompt = "Bağlantı kesildi. Kayıtlı konuşmayı kontrol et. T
 func (a *App) runRecoverable(n int, o Options, run runFunc) Outcome {
 	for attempt := 0; ; attempt++ {
 		r := run(n, o)
+		if o.inspectOnly && !r.startedTurn() {
+			return r
+		}
 		if r.Err == nil || r.Quota || o.noRetry || (!r.Crash && !r.Transient) || attempt >= 2 || lifetime.Err() != nil {
 			return r
 		}
@@ -122,12 +210,14 @@ func (a *App) runRecoverable(n int, o Options, run runFunc) Outcome {
 			o.Args = append(withoutPair(o.Args, "--mode"), "--mode", r.Mode)
 		}
 		o.Prompt = reconnectPrompt
+		o.inspectOnly = false
 		if r.Crash || r.Tool {
 			o.Prompt = ""
+			o.inspectOnly = true
 			fmt.Fprintln(os.Stderr, "  Neon • Kayıt yeniden açılacak. Devam etmeden önce son işlemi kontrol edin.")
 		}
 		if o.role == "" {
-			_ = a.bookmark(Bookmark{ID: o.ID, Model: o.Model})
+			_ = a.bookmark(o.bookmarkFor(o.ID, o.Model, false, r))
 		}
 		a.progress("recovering", o.Model)
 		fmt.Fprintf(os.Stderr, "  Neon • Konuşma yeniden açılıyor (%d/2).\n", attempt+1)

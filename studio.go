@@ -21,6 +21,7 @@ const (
 )
 
 type specialistRun struct {
+	State      string   `json:"State,omitempty"`
 	Role       string   `json:"Role"`
 	Files      []string `json:"Files,omitempty"`
 	Summary    string   `json:"Summary,omitempty"`
@@ -36,7 +37,15 @@ type taskTemplate struct {
 }
 
 type taskItem struct {
-	Workspace                                         string
+	PageTest                                          *pageReport       `json:",omitempty"`
+	ScreenChecks                                      map[string]string `json:",omitempty"`
+	Review                                            *reviewProgress   `json:",omitempty"`
+	ApprovedChunks, ReviewChunks, SavedChecks         int               `json:",omitempty"`
+	ModelCalls                                        int               `json:",omitempty"`
+	CallsByRole                                       map[string]int    `json:",omitempty"`
+	WorkersPending                                    bool              `json:",omitempty"`
+	WorkerDir                                         string            `json:",omitempty"`
+	Workspace, StartHead                              string
 	ID, Task, Phase, Owner, Checkpoint, Base, Summary string
 	Error, Model, Branch                              string
 	Agents                                            int
@@ -50,6 +59,7 @@ type entry struct {
 	ID, Label string
 }
 type board struct {
+	CallLimit                           int `json:",omitempty"`
 	Tasks                               []taskItem
 	History                             []entry
 	Templates                           []taskTemplate `json:",omitempty"`
@@ -61,10 +71,13 @@ type board struct {
 	Permission                          string
 }
 type automation struct {
-	id, model string
-	agents    int
-	branch    bool
-	agent     swarmAgent
+	reuse           bool
+	qualityKey      string
+	resume          *workerPlan
+	id, model, head string
+	agents          int
+	branch          bool
+	agent           swarmAgent
 }
 
 func sanitizeError(err error) string {
@@ -178,6 +191,9 @@ func (b *board) makeRoom() error {
 		return nil
 	}
 	i := slices.IndexFunc(b.Tasks, func(t taskItem) bool {
+		if t.Owner != "" || t.WorkersPending && t.savedWorkers() > 0 {
+			return false
+		}
 		return t.Phase == "iptal" || t.Phase == "geri alındı" || t.Phase == "başarısız" || t.Phase == "değişiklik yok" || t.Phase == "tamamlandı"
 	})
 	if i < 0 {
@@ -244,7 +260,24 @@ func (a *App) retryTask(id string) (string, error) {
 		return nil
 	})
 }
+
+// Serialize operations that may publish or discard results in the same
+// project. Interactive conversations and other projects remain independent.
+func (a *App) lockQueue() (func(), error) {
+	// A mutex scoped to the project disappears even after a power loss.
+	h, e := windows.CreateMutex(nil, false, winText("Local\\Neon.Queue."+projectHash(a.project)))
+	if e != nil {
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
+		return nil, errors.New("bu projenin görev kuyruğu zaten çalışıyor")
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}
 func (a *App) workQueue(only string, agent swarmAgent, check func(string) error) error {
+	return a.processQueue(only, false, agent, check)
+}
+func (a *App) processQueue(only string, resume bool, agent swarmAgent, check func(string) error) error {
 	if a.cfg.IDs == [slots]string{} {
 		return errors.New("önce hesap bağlayın")
 	}
@@ -256,15 +289,18 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 	}
 	defer stop()
 	worker.progress("working", "")
-	// A mutex scoped to the project disappears even after a power loss.
-	h, e := windows.CreateMutex(nil, false, winText("Local\\Neon.Queue."+projectHash(a.project)))
+	unlock, e := a.lockQueue()
 	if e != nil {
-		if h != 0 {
-			windows.CloseHandle(h)
-		}
-		return errors.New("bu projenin görev kuyruğu zaten çalışıyor")
+		return e
 	}
-	defer windows.CloseHandle(h)
+	defer unlock()
+	var saved *workerPlan
+	if resume {
+		saved, e = a.loadSteps(only)
+		if e != nil {
+			return e
+		}
+	}
 	ran := false
 	var lastErr error
 	for {
@@ -291,11 +327,17 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 				if only != "" && t.ID != only {
 					continue
 				}
-				if t.Phase == "kesildi" {
-					return fmt.Errorf("kesilen işi kontrol edin: neon kuyruk kurtar %s", t.ID)
-				}
-				if t.Phase != "sırada" {
-					continue
+				if saved != nil {
+					if !saved.matches(&t) {
+						return errors.New("görev durumu değişti")
+					}
+				} else {
+					if t.Phase == "kesildi" {
+						return fmt.Errorf("kesilen işi kontrol edin: neon kuyruk surdur %s", t.ID)
+					}
+					if t.Phase != "sırada" {
+						continue
+					}
 				}
 				next = t
 				startedAt = time.Now().UnixMilli()
@@ -304,7 +346,11 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 				b.Tasks[i].Started = startedAt
 				b.Tasks[i].Finished = 0
 				b.Tasks[i].Error = ""
-				b.log(t.ID, "Başlatıldı")
+				if saved != nil {
+					b.log(t.ID, "Uzman kaydından sürdürüldü")
+				} else {
+					b.log(t.ID, "Başlatıldı")
+				}
 				break
 			}
 			return nil
@@ -313,6 +359,9 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 			return e
 		}
 		if next.ID == "" {
+			if saved != nil {
+				return errors.New("görev artık yok")
+			}
 			return lastErr
 		}
 		ran = true
@@ -323,10 +372,15 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 		runner := *a
 		runner.flow = &automation{id: next.ID, agent: agent, agents: agents, branch: next.BranchOnly}
 		runner.branchMode = next.BranchOnly
-		if agent != nil && a.cli != "" {
+		if saved != nil {
+			runner.flow.resume = saved
+			runner.flow.model = saved.Model
+		} else if agent != nil && a.cli != "" {
 			runner.flow.model = a.selectModelFor(next.Task, modelTier)
 			if runner.flow.model != "" {
-				_ = a.update(next.ID, "", func(t *taskItem) { t.Model = runner.flow.model })
+				if err := a.update(next.ID, "", func(t *taskItem) { t.Model = runner.flow.model }); err != nil {
+					return err
+				}
 			}
 		}
 		taskCheck := check
@@ -367,7 +421,7 @@ func (a *App) workQueue(only string, agent swarmAgent, check func(string) error)
 			return e
 		}
 		if e != nil {
-			if lifetime.Err() != nil || !continueOnError {
+			if lifetime.Err() != nil || !continueOnError || errors.Is(e, errCallLimit) {
 				return e
 			}
 			lastErr = e
@@ -464,7 +518,7 @@ func (a *App) pruneTasks() (int, error) {
 	err := a.alter(func(b *board) error {
 		kept := b.Tasks[:0]
 		for _, t := range b.Tasks {
-			done := t.Owner == "" && slices.Contains([]string{"tamamlandı", "iptal", "geri alındı", "değişiklik yok", "başarısız"}, t.Phase)
+			done := t.Owner == "" && !(t.WorkersPending && t.savedWorkers() > 0) && slices.Contains([]string{"tamamlandı", "iptal", "geri alındı", "değişiklik yok", "başarısız"}, t.Phase)
 			if done {
 				removed++
 				continue
@@ -491,6 +545,15 @@ func (a *App) queue(args []string) error {
 		}
 		for _, t := range b.Tasks {
 			line := fmt.Sprintf("%s %s %s", t.ID, t.Phase, short(t.Task, 90))
+			if t.ModelCalls > 0 {
+				line += fmt.Sprintf(" [%d çağrı]", t.ModelCalls)
+			}
+			if t.WorkersPending {
+				line += fmt.Sprintf(" [%d/%d uzman kayıtlı]", t.savedWorkers(), t.Agents)
+				if t.Owner == "" {
+					line += " [neon kuyruk surdur " + t.ID + "]"
+				}
+			}
 			if t.Model != "" {
 				line += " [" + t.Model + "]"
 			}
@@ -556,13 +619,18 @@ func (a *App) queue(args []string) error {
 		if len(args) == 2 {
 			return a.alter(func(b *board) error {
 				t := b.find(args[1])
-				if t == nil || (t.Phase != "sırada" && t.Phase != "kesildi") {
-					return errors.New("yalnız sıradaki veya kesilen görev iptal edilebilir")
+				if t == nil || t.Owner != "" || (t.Phase != "sırada" && t.Phase != "kesildi" && !(t.Phase == "başarısız" && t.WorkersPending)) {
+					return errors.New("yalnız sıradaki, yarım kalan veya kesilen görev iptal edilebilir")
 				}
+				t.WorkersPending = false
 				t.Phase = "iptal"
 				b.log(t.ID, t.Phase)
 				return nil
 			})
+		}
+	case "surdur", "sürdür":
+		if len(args) == 2 {
+			return a.resumeTask(args[1], modelAgent, nil)
 		}
 	case "dogrula":
 		if len(args) == 2 || len(args) == 3 {
@@ -587,7 +655,7 @@ func (a *App) queue(args []string) error {
 		}
 		return a.runQueue("")
 	}
-	return errors.New("neon kuyruk [ekle [--ajan 1|2|3|otomatik] [--dal] METİN|duzenle ID [--ajan ...] METİN|one ID|temizle|liste|baslat|duraklat|devam|tekrarla ID|iptal ID|kurtar ID|dogrula ID]")
+	return errors.New("neon kuyruk [ekle [--ajan 1|2|3|otomatik] [--dal] METİN|duzenle ID [--ajan ...] METİN|one ID|temizle|liste|baslat|duraklat|devam|tekrarla ID|iptal ID|surdur ID|kurtar ID|dogrula ID]")
 }
 func (a *App) runQueue(id string) error {
 	stop := markSession()
@@ -756,10 +824,17 @@ func (a *App) templateCommand(args []string) error {
 func (a *App) projectOptions(args []string) error {
 	if len(args) > 0 {
 		if len(args) != 2 {
-			return errors.New("neon proje izin normal|atla|genel | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
+			return errors.New("neon proje izin normal|atla|genel | butce 0–200 | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
 		}
 		if err := a.alter(func(b *board) error {
 			switch args[0] {
+			case "butce", "bütçe":
+				n, e := parseCallLimit(args[1])
+				if e != nil {
+					return e
+				}
+				b.CallLimit = n
+				return nil
 			case "izin":
 				if !slices.Contains([]string{"normal", "atla", "genel"}, args[1]) {
 					return errors.New("izin değeri normal, atla veya genel olmalı")
@@ -839,7 +914,11 @@ func (a *App) projectOptions(args []string) error {
 	if b.CheckProfile == "siki" {
 		checkMode = "siki"
 	}
-	fmt.Printf("%s\nİzin %s • Otomasyon %t • Otomatik hafıza %t • MCP kuyruğu %t • Ajan %s • Model %s • Kontrol %s • Görsel %t • Hatada devam %t\n", a.project, b.Permission, !b.Blocked, !b.NoMemory, b.AllowMCP, agents, tier, checkMode, !b.NoVisual, b.ContinueOnError)
+	budget := "sınırsız"
+	if b.CallLimit > 0 {
+		budget = fmt.Sprintf("%d", b.CallLimit)
+	}
+	fmt.Printf("%s\nİzin %s • Otomasyon %t • Otomatik hafıza %t • MCP kuyruğu %t • Ajan %s • Model %s • Kontrol %s • Görsel %t • Hatada devam %t • Görev başına çağrı %s\n", a.project, b.Permission, !b.Blocked, !b.NoMemory, b.AllowMCP, agents, tier, checkMode, !b.NoVisual, b.ContinueOnError, budget)
 	return e
 }
 func (a *App) studioCommand(c string, args []string) error {
@@ -899,6 +978,10 @@ func (a *App) studioCommand(c string, args []string) error {
 		return a.inspectChanges()
 	case "gorsel":
 		return a.preview(args)
+	case "harita":
+		return a.mapCommand(args, os.Stdout)
+	case "akis", "akış":
+		return a.flowCommand(args)
 	}
 	return errors.New("geçersiz komut")
 }

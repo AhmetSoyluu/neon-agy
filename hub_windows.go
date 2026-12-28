@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,14 +11,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	hubGuard     = hookUserBase + slots + 1
-	archiveGuard = hubGuard + 1
+	quotaFreshness = 15 * time.Minute
+	hubGuard       = hookUserBase + slots + 1
+	archiveGuard   = hubGuard + 1
 )
 
 type LiveSession struct {
@@ -27,6 +30,8 @@ type LiveSession struct {
 	Scope                            []string `json:",omitempty"`
 	Slot                             int
 	Started                          int64
+	WaitUntil                        int64 `json:",omitempty"`
+	WaitEstimated                    bool  `json:",omitempty"`
 }
 
 type notice struct {
@@ -39,7 +44,8 @@ type hubState struct {
 	Sessions  map[string]LiveSession
 	Empty     map[string]int64
 	Estimated map[string]bool
-	Quota     map[string]int `json:",omitempty"`
+	Quota     map[string]int   `json:",omitempty"`
+	QuotaAt   map[string]int64 `json:",omitempty"`
 	Notices   []notice
 }
 
@@ -89,6 +95,9 @@ func (a *App) hub(fn func(*hubState) bool) error {
 	if s.Quota == nil {
 		s.Quota = map[string]int{}
 	}
+	if s.QuotaAt == nil {
+		s.QuotaAt = map[string]int64{}
+	}
 	for key := range s.Sessions {
 		if !stillRunning(key) {
 			delete(s.Sessions, key)
@@ -96,6 +105,21 @@ func (a *App) hub(fn func(*hubState) bool) error {
 		}
 	}
 	now := time.Now().UnixMilli()
+	// Never use measurements from older releases without a timestamp, a
+	// different clock, or a pre-stop quota window to prefer an account.
+	for k, v := range s.Quota {
+		age := now - s.QuotaAt[k]
+		if age < 0 || age >= quotaFreshness.Milliseconds() || s.Empty[k] > 0 || v < 1 || v > 100 {
+			delete(s.Quota, k)
+			dirty = true
+		}
+	}
+	for k := range s.QuotaAt {
+		if _, ok := s.Quota[k]; !ok {
+			delete(s.QuotaAt, k)
+			dirty = true
+		}
+	}
 	for k, until := range s.Empty {
 		if until <= now {
 			delete(s.Empty, k)
@@ -139,24 +163,33 @@ func (a *App) startJob(kind, model string) (func(), error) {
 		a.job = LiveSession{}
 		return nil, err
 	}
-	return func() {
+	// An explicit stop may also have a deferred cleanup. A closed Windows
+	// handle can be reused immediately by the next session.
+	return sync.OnceFunc(func() {
 		_ = a.hub(func(s *hubState) bool { delete(s.Sessions, key); return true })
 		windows.CloseHandle(h)
-		a.job = LiveSession{}
-	}, nil
+		if a.job.Key == key {
+			a.job = LiveSession{}
+		}
+	}), nil
 }
 
 func (a *App) progress(phase, model string) {
+	a.setProgress(phase, model, 0, false)
+}
+
+func (a *App) setProgress(phase, model string, until int64, estimated bool) {
 	if a.job.Key == "" {
 		return
 	}
 	if model == "" {
 		model = a.job.Model
 	}
-	if a.job.Phase == phase && a.job.Model == model {
+	if a.job.Phase == phase && a.job.Model == model && a.job.WaitUntil == until && a.job.WaitEstimated == estimated {
 		return
 	}
 	a.job.Phase, a.job.Model = phase, model
+	a.job.WaitUntil, a.job.WaitEstimated = until, estimated
 	_ = a.hub(func(s *hubState) bool {
 		a.job.File = s.Sessions[a.job.Key].File
 		s.Sessions[a.job.Key] = a.job
@@ -217,12 +250,14 @@ func (a *App) markEmpty(n int, model string, reset time.Time) {
 	// warrants a short cooldown, never an invented five-hour outage.
 	estimated := !reset.After(time.Now())
 	if estimated {
-		reset = time.Now().Add(90 * time.Second)
+		reset = time.Now().Add(estimatedCooldown)
 	}
 	_ = a.hub(func(s *hubState) bool {
 		if s.Empty[key] != 0 && (estimated || (!s.Estimated[key] && s.Empty[key] >= reset.UnixMilli())) {
 			return false
 		}
+		delete(s.Quota, key)
+		delete(s.QuotaAt, key)
 		s.Empty[key] = reset.UnixMilli()
 		s.Estimated[key] = estimated
 		return true
@@ -230,7 +265,18 @@ func (a *App) markEmpty(n int, model string, reset time.Time) {
 }
 
 func (a *App) liveView() (list []LiveSession, empty [slots][2]int64, err error) {
+	return a.schedulerView(nil, Preferences{})
+}
+
+// Read both panel projections and the displayed sessions under one lock.
+func (a *App) schedulerView(routes *[2]routePlan, prefs Preferences) (list []LiveSession, empty [slots][2]int64, err error) {
 	err = a.hub(func(s *hubState) bool {
+		if routes != nil {
+			for i, model := range [...]string{"gemini", "claude"} {
+				p := a.accountPool()
+				routes[i] = a.route(&p, model, s, prefs, "", nil)
+			}
+		}
 		for _, job := range s.Sessions {
 			list = append(list, job)
 		}
@@ -253,28 +299,39 @@ func (a *App) recordQuota(n int, model string, q Quota) {
 	if k == "" {
 		return
 	}
-	found := false
-	minPct := 100
-	for _, b := range []*Bucket{q.Short, q.Weekly} {
-		if b == nil || b.Disabled || b.Fraction == nil {
-			continue
-		}
-		v := max(0, min(100, int(*b.Fraction*100+0.5)))
-		if !found || v < minPct {
-			minPct = v
-			found = true
-		}
-	}
-	if !found {
-		return
-	}
+	pct, ok := quotaWeight(q)
 	_ = a.hub(func(s *hubState) bool {
-		if old, ok := s.Quota[k]; ok && old == minPct {
+		if s.Empty[k] != 0 {
 			return false
 		}
-		s.Quota[k] = minPct
+		old, exists := s.Quota[k]
+		if !ok {
+			delete(s.Quota, k)
+			delete(s.QuotaAt, k)
+			return exists
+		}
+		now := time.Now().UnixMilli()
+		if exists && old == pct && now-s.QuotaAt[k] < time.Minute.Milliseconds() {
+			return false
+		}
+		s.Quota[k], s.QuotaAt[k] = pct, now
 		return true
 	})
+}
+
+// A lower short or weekly limit caps the attainable quota. An incomplete
+// response has no preference. A tiny positive amount is never a stop.
+func quotaWeight(q Quota) (int, bool) {
+	if !q.confirmedPositive() {
+		return 0, false
+	}
+	pct := 100
+	for _, b := range []*Bucket{q.Short, q.Weekly} {
+		if b != nil && !b.Disabled {
+			pct = min(pct, max(1, int(*b.Fraction*100+0.5)))
+		}
+	}
+	return pct, true
 }
 
 // Reserve before slow identity and quota checks so simultaneous launches
@@ -282,59 +339,14 @@ func (a *App) recordQuota(n int, model string, q Quota) {
 // highest cached quota when PreferQuota is enabled).
 func (a *App) reserve(p *Pool, model string) (int, error) {
 	prefs := a.preferences()
-	balance := p.only == 0 && !prefs.NoBalance
-	preferQuota := balance && prefs.PreferQuota
-	best, first := 0, 0
+	best := 0
 	err := a.hub(func(s *hubState) bool {
-		var load [slots + 1]int
-		for key, j := range s.Sessions {
-			if key != a.job.Key && j.Slot > 0 && j.Slot <= slots {
-				load[j.Slot]++
-			}
-		}
-		now := time.Now()
-		for i := 0; i < slots; i++ {
-			n := 1 + (p.start-1+i)%slots
-			if p.only != 0 && n != p.only {
-				continue
-			}
-			if p.used[n-1] && now.Before(p.reset[n-1]) {
-				if p.known[n-1] {
-					p.note(p.reset[n-1])
-				}
-				continue
-			}
-			k := a.quotaKey(n, model)
-			if k == "" && a.cfg.IDs != [slots]string{} {
-				continue
-			}
-			if deadline := s.Empty[k]; deadline > now.UnixMilli() {
-				p.note(time.UnixMilli(deadline))
-				p.sharedEmpty = true
-				continue
-			}
-			if first == 0 {
-				first = n
-			}
-			if best == 0 {
-				best = n
-			} else if balance {
-				if load[n] < load[best] {
-					best = n
-				} else if preferQuota && load[n] == load[best] {
-					qn, okN := s.Quota[k]
-					qb, okB := s.Quota[a.quotaKey(best, model)]
-					if okN && (!okB || qn > qb) {
-						best = n
-					}
-				}
-			}
-		}
+		best = a.route(p, model, s, prefs, a.job.Key, nil).Next
 		if best == 0 {
 			return false
 		}
-		p.balanced = first != best
 		a.job.Slot, a.job.Model, a.job.Phase = best, model, "checking"
+		a.job.WaitUntil, a.job.WaitEstimated = 0, false
 		s.Sessions[a.job.Key] = a.job
 		return true
 	})
@@ -353,6 +365,9 @@ func (a *App) nextSlot(p *Pool, model string, inspect func(int, string) Account)
 		}
 		p.remember(n, time.Time{})
 		info := inspect(n, model)
+		if errors.Is(info.err, context.Canceled) || errors.Is(info.usageErr, context.Canceled) {
+			return 0, context.Canceled
+		}
 		if info.err != nil {
 			fmt.Fprintf(os.Stderr, "  Hesap %d atlandı • %s\n", n, info.err)
 			continue

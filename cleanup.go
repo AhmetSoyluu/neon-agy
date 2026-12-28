@@ -12,12 +12,12 @@ import (
 )
 
 type cleanupReport struct {
-	Swarm, Restore, Previews, Transactions, Checkpoints int
-	Bytes                                               int64
+	Swarm, Restore, Previews, Transactions, Checkpoints, Steps int
+	Bytes                                                      int64
 }
 
 func (r cleanupReport) Total() int {
-	return r.Swarm + r.Restore + r.Previews + r.Transactions + r.Checkpoints
+	return r.Swarm + r.Restore + r.Previews + r.Transactions + r.Checkpoints + r.Steps
 }
 
 func formatBytes(n int64) string {
@@ -38,6 +38,9 @@ func (r cleanupReport) Summary() string {
 	}
 	if r.Transactions > 0 {
 		parts = append(parts, fmt.Sprintf("%d yama", r.Transactions))
+	}
+	if r.Steps > 0 {
+		parts = append(parts, fmt.Sprintf("%d uzman kaydı", r.Steps))
 	}
 	if r.Previews > 0 {
 		parts = append(parts, fmt.Sprintf("%d önizleme", r.Previews))
@@ -73,7 +76,7 @@ func isRegularDir(path string) (os.FileInfo, bool) {
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, false
 	}
-	if !strings.EqualFold(canonical(path), filepath.Clean(path)) {
+	if !unredirected(path) {
 		return nil, false
 	}
 	return info, true
@@ -93,81 +96,112 @@ func overlapsLive(path string, livePaths []string) bool {
 	return false
 }
 
-// Check whether a git worktree directory belongs to commonDir, belongs to
-// another live repository, or is orphaned (no valid repository left).
-func singleWorktreeOrigin(dir, commonDir string) (sameRepo, orphaned, otherRepo bool) {
-	gitEntry := filepath.Join(dir, ".git")
-	info, err := os.Lstat(gitEntry)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, true, false
+// Treat an unverifiable directory as user data. A valid-looking name alone
+// does not prove that Neon created the contents or has another copy of them.
+func removableCopy(dir, commonDir string, discardEdits bool) bool {
+	if commonDir == "" {
+		return false
 	}
-	if err != nil {
-		return false, false, true
+	if _, ok := isRegularDir(dir); !ok {
+		return false
 	}
-	if got, e := gitText(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); e == nil && got != "" {
-		if commonDir != "" && strings.EqualFold(filepath.Clean(got), filepath.Clean(commonDir)) {
-			return true, false, false
+	entry, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil || !entry.Mode().IsRegular() {
+		return false
+	}
+	info, err := gitText(dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir", "--show-toplevel", "HEAD")
+	parts := strings.Split(info, "\n")
+	if err != nil || len(parts) != 4 || !sameLocalPath(parts[0], commonDir) || !sameLocalPath(parts[2], dir) {
+		return false
+	}
+	meta := filepath.Clean(parts[1])
+	if !sameLocalPath(filepath.Dir(meta), filepath.Join(commonDir, "worktrees")) {
+		return false
+	}
+	if _, err = os.Lstat(filepath.Join(meta, "locked")); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// Never prune an attached branch or a detached commit with no other ref.
+	head, err := os.ReadFile(filepath.Join(meta, "HEAD"))
+	if err != nil || strings.TrimSpace(string(head)) != parts[3] {
+		return false
+	}
+	reachable, err := gitText(dir, "for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)")
+	if err != nil || reachable == "" {
+		return false
+	}
+	if !discardEdits {
+		status, err := gitText(dir, "status", "--porcelain", "--ignored", "--untracked-files=normal")
+		if err != nil || status != "" {
+			return false
 		}
-		return false, false, true
 	}
-	if info.Mode().IsRegular() {
-		raw, e := os.ReadFile(gitEntry)
-		if e == nil {
-			line := strings.TrimSpace(string(raw))
-			if target, ok := strings.CutPrefix(line, "gitdir:"); ok {
-				target = strings.TrimSpace(target)
-				if !filepath.IsAbs(target) {
-					target = filepath.Join(dir, target)
-				}
-				if _, statErr := os.Stat(target); errors.Is(statErr, os.ErrNotExist) {
-					return false, true, false
-				}
-			}
-		}
-	}
-	return false, false, true
+	return true
 }
 
-func worktreeOrigin(parent, commonDir string, isSwarm bool) (sameRepo, orphaned bool, subs []string) {
-	if !isSwarm {
-		same, orph, other := singleWorktreeOrigin(parent, commonDir)
-		if other {
-			return false, false, nil
-		}
-		if same {
-			return true, false, []string{parent}
-		}
-		return false, orph, nil
-	}
+func removableSwarm(parent, commonDir string, discardEdits bool) ([]string, bool) {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
-		return false, false, nil
+		return nil, false
 	}
-	seenGit := false
+	var dirs []string
 	for _, entry := range entries {
-		sub := filepath.Join(parent, entry.Name())
-		if _, ok := isRegularDir(sub); !ok {
-			return false, false, nil
+		switch entry.Name() {
+		case "combined", "agent-1", "agent-2", "agent-3":
+		default:
+			return nil, false
 		}
-		same, orph, other := singleWorktreeOrigin(sub, commonDir)
-		if other {
-			return false, false, nil
+		dir := filepath.Join(parent, entry.Name())
+		if !removableCopy(dir, commonDir, discardEdits) {
+			return nil, false
 		}
-		if same {
-			seenGit = true
-			sameRepo = true
-			subs = append(subs, sub)
-		} else if !orph {
-			return false, false, nil
+		dirs = append(dirs, dir)
+	}
+	return dirs, true
+}
+
+// Retention includes protected records, even when they are older than the
+// newest N. If the protected count exceeds N, keep every protected record.
+func trimCheckpoints(repo string, protected map[string]bool, limit int, dry bool) (int, error) {
+	raw, err := gitText(repo, "for-each-ref", "--sort=-refname", "--format=%(refname) %(objectname)", checkpointPrefix)
+	if err != nil {
+		return 0, err
+	}
+	var candidates []string
+	for _, row := range strings.Split(raw, "\n") {
+		ref, oid, ok := strings.Cut(strings.TrimSpace(row), " ")
+		id, isRef := strings.CutPrefix(ref, checkpointPrefix)
+		if !ok || !isRef || !checkpointID.MatchString(id) || oid == "" {
+			continue
+		}
+		if protected[id] {
+			limit--
+			continue
+		}
+		candidates = append(candidates, row)
+	}
+	drop := candidates[min(len(candidates), max(0, limit)):]
+	if len(drop) != 0 && !dry {
+		// Compare-and-delete the exact object IDs in a single Git transaction.
+		var commands strings.Builder
+		for _, row := range drop {
+			fmt.Fprintln(&commands, "delete", row)
+		}
+		if _, err := gitCall(repo, []byte(commands.String()), "update-ref", "--stdin"); err != nil {
+			return 0, err
 		}
 	}
-	if !seenGit {
-		return false, true, nil
-	}
-	return sameRepo, false, subs
+	return len(drop), nil
 }
 
 func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
+	if !dryRun {
+		releaseQueue, lockErr := a.lockQueue()
+		if lockErr != nil {
+			return cleanupReport{}, lockErr
+		}
+		defer releaseQueue()
+	}
 	var rep cleanupReport
 	now := time.Now()
 	cutoff := now.Add(-7 * 24 * time.Hour)
@@ -186,6 +220,7 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 	// Collect protected workspace IDs across all project boards.
 	protectedWS := map[string]bool{}
 	completedWS := map[string]bool{}
+	knownWS := map[string]bool{}
 	studioReadable := true
 	studioDir := filepath.Join(a.root, "studio")
 	if entries, err := os.ReadDir(studioDir); err == nil {
@@ -199,9 +234,18 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 				break
 			}
 			for _, t := range b.Tasks {
+				if t.WorkerDir != "" {
+					knownWS[t.WorkerDir] = true
+					if t.WorkersPending || t.Owner != "" || t.Phase == "kesildi" {
+						protectedWS[t.WorkerDir] = true
+					} else if t.Phase == "iptal" {
+						completedWS[t.WorkerDir] = true
+					}
+				}
 				if t.Workspace == "" {
 					continue
 				}
+				knownWS[t.Workspace] = true
 				ts := t.When
 				if t.Finished > 0 {
 					ts = t.Finished
@@ -216,6 +260,8 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 				}
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		studioReadable = false
 	}
 
 	repo := ""
@@ -279,13 +325,43 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 			}
 		}
 
+		// An unfinished plan is the only copy of already collected workers.
+		// A cancelled/removed task can release its private journal.
+		stepDir := filepath.Join(a.root, "steps", projectHash(repo))
+		if _, ok := isRegularDir(stepDir); ok {
+			entries, err := os.ReadDir(stepDir)
+			if err != nil {
+				return rep, err
+			}
+			for _, entry := range entries {
+				id, ok := strings.CutSuffix(entry.Name(), ".bin")
+				if !ok || !checkpointID.MatchString(id) || entry.IsDir() {
+					continue
+				}
+				t := curBoard.find(id)
+				if t != nil && (t.WorkersPending || t.Owner != "" || t.Phase == "kesildi") {
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil || !info.Mode().IsRegular() {
+					continue
+				}
+				if !dryRun {
+					if err = os.Remove(filepath.Join(stepDir, entry.Name())); err != nil {
+						return rep, err
+					}
+				}
+				rep.Steps++
+				rep.Bytes += info.Size()
+			}
+		}
 		// 2. Git Checkpoints
 		keepRefs := map[string]bool{}
 		for _, t := range curBoard.Tasks {
 			if t.Checkpoint == "" {
 				continue
 			}
-			if t.Owner != "" || t.Phase == "kesildi" || (t.Phase == "tamamlandı" && currentHeadDoneIDs[t.ID]) {
+			if t.WorkersPending || t.Owner != "" || t.Phase == "kesildi" || (t.Phase == "tamamlandı" && currentHeadDoneIDs[t.ID]) {
 				keepRefs[t.Checkpoint] = true
 			}
 		}
@@ -293,22 +369,11 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 		if all {
 			keepCount = 5
 		}
-		if raw, err := gitText(repo, "for-each-ref", "--sort=-refname", "--format=%(refname)", checkpointPrefix); err == nil && raw != "" {
-			for i, ref := range strings.Split(raw, "\n") {
-				ref = strings.TrimSpace(ref)
-				if ref == "" || !strings.HasPrefix(ref, checkpointPrefix) {
-					continue
-				}
-				id := strings.TrimPrefix(ref, checkpointPrefix)
-				if i < keepCount || keepRefs[id] {
-					continue
-				}
-				rep.Checkpoints++
-				if !dryRun {
-					_, _ = gitText(repo, "update-ref", "-d", ref)
-				}
-			}
+		trimmed, err := trimCheckpoints(repo, keepRefs, keepCount, dryRun)
+		if err != nil {
+			return rep, err
 		}
+		rep.Checkpoints = trimmed
 	}
 
 	// 3. Swarm and 4. Restore worktrees
@@ -330,24 +395,33 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 				if commonErr == nil {
 					allowRepo = commonDir
 				}
-				sameRepo, orphaned, subs := worktreeOrigin(dir, allowRepo, true)
-				if !sameRepo && !orphaned {
+				if !all && info.ModTime().After(cutoff) && !completedWS[name] {
 					continue
 				}
-				if !all && info.ModTime().After(cutoff) && !orphaned && !completedWS[name] {
+				subs, ok := removableSwarm(dir, allowRepo, knownWS[name])
+				if !ok {
 					continue
 				}
-				rep.Swarm++
-				rep.Bytes += dirSize(dir)
+				size := dirSize(dir)
 				if !dryRun {
 					for _, sub := range subs {
-						if repo != "" {
-							_, _ = gitText(repo, "worktree", "remove", "--force", sub)
+						args := []string{"worktree", "remove"}
+						if knownWS[name] {
+							args = append(args, "--force")
+						}
+						if _, err := gitText(repo, append(args, sub)...); err != nil {
+							return rep, err
 						}
 					}
-					_ = os.RemoveAll(dir)
+					// Remove only an empty container. Never fall back to recursive
+					// deletion after Git has refused a worktree removal.
+					if err := os.Remove(dir); err != nil {
+						return rep, err
+					}
 					clearedWorkspaces[name] = true
 				}
+				rep.Swarm++
+				rep.Bytes += size
 			}
 		}
 
@@ -367,27 +441,21 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 				if commonErr == nil {
 					allowRepo = commonDir
 				}
-				sameRepo, orphaned, subs := worktreeOrigin(dir, allowRepo, false)
-				if !sameRepo && !orphaned {
+				if !all && info.ModTime().After(cutoff) {
 					continue
 				}
-				if !all && info.ModTime().After(cutoff) && !orphaned {
+				if !removableCopy(dir, allowRepo, false) {
 					continue
+				}
+				size := dirSize(dir)
+				if !dryRun {
+					if _, err := gitText(repo, "worktree", "remove", dir); err != nil {
+						return rep, err
+					}
 				}
 				rep.Restore++
-				rep.Bytes += dirSize(dir)
-				if !dryRun {
-					for _, sub := range subs {
-						if repo != "" {
-							_, _ = gitText(repo, "worktree", "remove", "--force", sub)
-						}
-					}
-					_ = os.RemoveAll(dir)
-				}
+				rep.Bytes += size
 			}
-		}
-		if !dryRun && (rep.Swarm > 0 || rep.Restore > 0) && repo != "" {
-			_, _ = gitText(repo, "worktree", "prune")
 		}
 		if !dryRun && len(clearedWorkspaces) > 0 && repo != "" && boardOK {
 			p := *a

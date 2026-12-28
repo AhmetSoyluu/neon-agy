@@ -12,49 +12,40 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
+    timeout-minutes: 40
     env:
       CGO_ENABLED: '0'
+      PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: panel/package-lock.json
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
-      - name: Verify Go modules and run Go tests
+      - name: Install locked UI test dependencies
         shell: pwsh
-        run: |
-          go mod verify
-          go vet ./...
-          go vet -tags desktop ./...
-          go test -count=1 -timeout=180s ./...
-          go test -tags desktop -count=1 -timeout=180s ./...
+        run: npm ci --prefix panel --ignore-scripts
 
-      - name: Build Windows binaries
+      - name: Test CLI, desktop, panel and extras before packaging
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          go build -buildvcs=false -trimpath -ldflags '-s -w' -o dist\neon.exe .
-          go build -tags desktop -buildvcs=false -trimpath -ldflags '-H=windowsgui -s -w' -o 'dist\Neon Panel.exe' .
+        run: .\build.ps1 -Package -CheckExtras
 
-      - name: Run panel UI tests
+      - name: Verify package, CLI startup and isolated Windows installation
         shell: pwsh
         run: |
-          npm ci --prefix panel --ignore-scripts
-          npm test --prefix panel
-
-      - name: Run Python extras tests
-        shell: pwsh
-        run: |
-          python -B -m unittest discover -s extras/kulak-goz
-          python -B extras/test_antigravity_app.py
+          .\tests\release_files.ps1
+          .\tests\distribution.ps1
+          .\tests\installation.ps1

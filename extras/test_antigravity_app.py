@@ -148,6 +148,22 @@ class ProtocolTests(unittest.TestCase):
 
 
 class Neon42Tests(unittest.TestCase):
+    def test_status_distinguishes_an_account_edit_from_low_quota(self):
+        message = server.failure("hesap işlemi sürüyor. private@example.invalid kota")
+        self.assertIn("hesap işlemi", message.lower())
+        self.assertNotIn("kota", message.lower())
+        self.assertNotIn("@", message)
+
+    def test_positive_trace_below_one_percent_is_distinct_from_zero_and_unknown(self):
+        raw = {"active": 1, "automatic": True, "ready": True, "accounts": [
+            {"Slot": 1, "Ready": True, "Empty": False, "Short": " <%1 ", "Weekly": " %45 "},
+            {"Slot": 2, "Ready": True, "Empty": True, "Short": "0%", "Weekly": "<1%"},
+            {"Slot": 3, "Ready": False, "Empty": False, "Short": "101%", "Weekly": "<0%"},
+        ]}
+        result = server.status_data(raw, False)
+        self.assertEqual([(a["short"], a["weekly"], a["empty"]) for a in result["accounts"]],
+                         [("<1%", "45%", False), ("0%", "<1%", True), ("—", "—", False)])
+
     def test_dynamic_model_resolution_from_status(self):
         app = server.Neon()
         def fake_run(argv, cwd, timeout, payload=None):
@@ -171,6 +187,64 @@ class Neon42Tests(unittest.TestCase):
         for bad in [r"\\server\share\repo", r"C:\repo\..\other", r"C:\Users\x\.ssh", r"C:\a:b", "relative/path", "C:\\bad\npath"]:
             with self.assertRaises(server.ToolError):
                 server.project_dir(bad)
+
+    def test_queue_pages_preserve_execution_order_and_keep_the_selected_job_visible(self):
+        app = server.Neon()
+        ids = [f"20261227-140000-{n:010x}" for n in range(19)]
+        phases = {key: "sırada" for key in ids}
+        phases[ids[0]] = "tamamlandı"
+        phases[ids[5]] = "iptal"
+        batches = []
+
+        def exchange(messages):
+            if messages[0][0] == "neon_status":
+                return ["\n".join(key + " • " + phases[key] for key in ids)]
+            self.assertLessEqual(len(messages), 8)
+            batches.append([args["id"] for _, args in messages])
+            return [json.dumps({"id": args["id"], "phase": phases[args["id"]]})
+                    for name, args in messages if name == "neon_task_detail"]
+
+        def listing(**options):
+            return app.call("neon_kuyruk", {"project": r"C:\Projects\sample", "action": "status", **options})
+
+        with patch.object(server, "project_dir", return_value=r"C:\Projects\sample"), \
+             patch.object(app, "mcp_batch", side_effect=exchange):
+            first = listing()
+            waiting = [key for key in ids if phases[key] == "sırada"]
+            self.assertEqual([row["id"] for row in first["tasks"]], waiting[:8])
+            self.assertEqual((first["page"], first["pages"], first["total"]), (1, 3, 19))
+            second = listing(page=2)
+            self.assertEqual(second["tasks"][0]["position"], 9)
+            third = listing(page=3)
+            ordered = first["tasks"] + second["tasks"] + third["tasks"]
+            self.assertEqual([row["id"] for row in ordered], waiting + [ids[5], ids[0]])
+            self.assertNotIn("position", ordered[-1])
+            selected = listing(id=waiting[8])
+            self.assertEqual(selected["page"], 2)
+            ids.remove(waiting[8])
+            ids.insert(1, waiting[8])
+            selected = listing(id=waiting[8], page=2)
+            self.assertEqual(selected["page"], 1)
+            self.assertEqual(selected["tasks"][0]["position"], 1)
+            self.assertEqual(selected["tasks"][0]["id"], waiting[8])
+            with self.assertRaises(server.ToolError):
+                listing(page=0)
+            with self.assertRaises(server.ToolError):
+                listing(page=True)
+            ids.clear()
+            self.assertEqual(listing(page=2)["tasks"], [])
+            self.assertEqual(len(batches), 5)
+
+    def test_queue_refuses_incomplete_or_changed_task_details(self):
+        app = server.Neon()
+        tid = "20261227-140000-0000000001"
+        base = {"project": r"C:\Projects\sample", "action": "status"}
+        for details in ([], ["not-json"], ["null"], ['{"id":"another"}'],
+                        [json.dumps({"id": tid, "phase": "tamamlandı"})]):
+            with patch.object(server, "project_dir", return_value=base["project"]), \
+                 patch.object(app, "mcp_batch", side_effect=[[tid + " • sırada"], details]):
+                with self.assertRaises(server.ToolError):
+                    app.call("neon_kuyruk", base)
 
     def test_queue_status_and_add_via_mcp_batch(self):
         app = server.Neon()
@@ -225,7 +299,7 @@ class Neon42Tests(unittest.TestCase):
         self.assertEqual(calls[1][1]["agents"], 3)
 
     def test_queue_add_with_branch_and_version(self):
-        self.assertEqual(server.VERSION, "4.4.0")
+        self.assertEqual(server.VERSION, "5.0.0")
         app = server.Neon()
         calls = []
         def fake_run(argv, cwd, timeout, payload=None):

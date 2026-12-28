@@ -24,7 +24,6 @@ html {
 }
 body {
   margin: 0;
-  min-width: 580px;
   user-select: none;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
@@ -294,7 +293,7 @@ header {
 #gauges {
   grid-column: span 2;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-height: 177px;
   align-content: center;
   background:
@@ -961,7 +960,8 @@ dialog::backdrop {
   font-size: 20px;
 }
 .modalHead .square {
-  margin: -6px -7px -6px 0;
+  margin-block: -6px;
+  flex-shrink: 0;
 }
 dialog p {
   font-size: 14px;
@@ -975,6 +975,7 @@ dialog strong {
   color: #e3eaf7;
 }
 .actions {
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 24px;
@@ -1209,7 +1210,7 @@ dialog input {
 }
 @media (max-width: 880px) {
   .summary {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   #gauges {
     min-height: 144px;
@@ -1243,7 +1244,7 @@ dialog input {
     min-width: 99px;
   }
   #accounts {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .empty {
     grid-column: span 2;
@@ -1374,6 +1375,12 @@ dialog input {
   align-items: center;
   gap: 14px;
   padding-block: 14px;
+}
+.sessionTop {
+  flex-wrap: wrap;
+}
+.sessionTop button + button {
+  margin-left: 0;
 }
 .sessionTop h3 {
   display: flex;
@@ -1507,9 +1514,16 @@ dialog input {
   background: linear-gradient(99deg, rgba(107, 90, 234, 0.09), transparent);
 }
 .workHead > div,
-.workRow > div {
+.workRow > div:first-of-type {
   flex: 1;
   min-width: 120px;
+}
+.workRow > .workActions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 65%;
 }
 .workHead h3 small,
 .workPhase,
@@ -1553,6 +1567,7 @@ dialog input {
   overflow-wrap: anywhere;
 }
 .workFoot {
+  flex-wrap: wrap;
   justify-content: space-between;
   padding-block: 8px;
 }
@@ -1583,6 +1598,11 @@ dialog input {
 }
 .workPhase.quietText {
   color: var(--dim);
+}
+.workFootActions {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .workActions,
 .workFootActions,
@@ -1667,9 +1687,47 @@ dialog input {
 @media (max-width: 760px) {
   .workRow {
     flex-wrap: wrap;
+    gap: 9px;
+    padding: 13px 16px;
   }
-  .workActions {
-    margin-left: auto;
+  .workRow > .workActions {
+    flex-basis: 100%;
+    max-width: none;
+    gap: 6px;
+  }
+  .workRow small,
+  .workRow strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .workPhase {
+    width: 86px;
+  }
+  .workList {
+    max-height: min(460px, 62vh);
+  }
+  .workHead {
+    padding: 14px 16px;
+    gap: 6px;
+  }
+  .workHead > div {
+    flex-basis: 100%;
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .workHead h3 {
+    flex-shrink: 0;
+  }
+  .workHead p {
+    margin: 0;
+  }
+  .workFilterBar {
+    gap: 10px;
+  }
+  .filterChips {
+    width: 100%;
   }
   .noteForm {
     flex-wrap: wrap;
@@ -1786,12 +1844,14 @@ dialog input {
   font-style: normal;
   color: #ff9c9c;
 }
+dialog:has(.doctorList),
+dialog:has(.sessionTools) {
+  width: min(600px, calc(100% - 24px));
+}
 .doctorList {
   display: grid;
   gap: 6px;
   margin: 12px 0;
-  max-height: 360px;
-  overflow: auto;
 }
 .doctorRow {
   display: flex;
@@ -1809,6 +1869,8 @@ dialog input {
 }
 .doctorRow small {
   display: block;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--muted);
   margin-top: 2px;
   overflow-wrap: anywhere;
@@ -2009,3 +2071,544 @@ dialog input {
   color: #cdd8eb;
 }
 
+
+.conversationRow > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.conversationRow strong {
+  font-family: ui-monospace, Consolas, monospace;
+  letter-spacing: 0.025em;
+}
+.sessionTools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.sessionTools input, .sessionTools select {
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border-radius: 9px;
+  background: #0f141e;
+  border: 1px solid #323d52;
+}
+.sessionMeta, .sessionKey {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sessionMeta {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 9px 0 3px;
+  min-height: 28px;
+}
+.sessionMeta span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: auto;
+}
+#sessionCount {
+  flex-shrink: 0;
+}
+#sessionReset {
+  padding: 5px 7px;
+  color: var(--mint);
+  font-size: inherit;
+}
+#sessionCopyStatus {
+  font-size: 13px;
+  color: var(--mint);
+}
+#sessionManual {
+  user-select: text;
+  font-family: Consolas, monospace;
+}
+#sessionRows {
+  overflow-y: auto;
+  max-height: max(150px, min(480px, 84vh - 240px));
+  border-block: 1px solid var(--edge);
+  padding: 0 6px;
+}
+#sessionRows .conversationRow:last-child {
+  border: none;
+}
+.sessionKey {
+  flex-wrap: wrap;
+}
+.sessionKey .sessionID {
+  padding: 4px 0;
+  margin-left: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.3;
+  gap: 6px;
+  border-radius: 3px;
+}
+.sessionID svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.sessionID:hover :is(svg, strong) {
+  color: var(--mint);
+}
+.conversationState {
+  color: var(--mint);
+  font-weight: 550;
+  padding: 2px 7px 3px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 7px;
+  font-size: 12px;
+}
+[data-status='pending'] .conversationState,
+[data-status='review'] .conversationState {
+  color: #ffc078;
+}
+[data-status='backup'] .conversationState {
+  color: #93c9ff;
+}
+[data-status='missing'] .conversationState {
+  color: #ffacb0;
+}
+[data-status='active'] .conversationState {
+  color: #c8b4ff;
+}
+dialog:has(.sessionTools) .hint {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.confirmID {
+  display: block;
+  margin: 7px 0 14px;
+}
+.confirmID, dialog:has(.sessionTools) code {
+  color: #bed2e8;
+  font-size: 12px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+/* Side-by-side windows and enlarged WebView text. Keep actions reachable. */
+@media (max-width: 580px) {
+  :root {
+    --pad: 13px;
+    --gap: 12px;
+  }
+  .nav {
+    height: 60px;
+  }
+  .tools {
+    gap: 3px;
+  }
+  .identity {
+    gap: 8px;
+  }
+  .identity img {
+    height: 32px;
+    width: 32px;
+  }
+  .identity b {
+    font-size: 20px;
+  }
+  #paletteBtn kbd,
+  .divider,
+  .gIcon {
+    display: none;
+  }
+  #paletteBtn,
+  #sessionJump {
+    padding-inline: 8px;
+  }
+  .nav .square {
+    width: 33px;
+  }
+  .heading {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  h1, h2 {
+    font-size: 18px;
+  }
+  #gauges {
+    padding-block: 15px;
+  }
+  .gauge {
+    flex-direction: column;
+    padding-inline: 5px;
+    gap: 6px;
+  }
+  .gText {
+    align-items: center;
+    text-align: center;
+  }
+  .gText p {
+    font-size: 12px;
+  }
+  .switch {
+    padding: 14px 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .switchTitle {
+    justify-content: space-between;
+  }
+  #flow {
+    grid-area: auto;
+    padding: 12px 0 0;
+  }
+  #accounts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .empty,
+  .account:nth-child(3) {
+    grid-column: auto;
+  }
+  #terminal {
+    flex-wrap: wrap;
+    padding: 14px;
+    gap: 10px;
+  }
+  .folder, .startGroup {
+    flex-basis: 100%;
+  }
+  .startGroup .primary:first-child {
+    flex: 1;
+  }
+  #sessions {
+    padding-inline: 15px;
+  }
+  .sessionTop {
+    gap: 7px;
+  }
+  .sessionTop h3 {
+    width: 100%;
+  }
+  .sessionTop button {
+    margin-left: 0;
+    flex: 1;
+    padding-inline: 7px;
+  }
+  .job {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .job i {
+    display: none;
+  }
+  .jobState {
+    grid-column: span 2;
+  }
+  .workPhase {
+    width: 100%;
+  }
+  .workRow > .workActions {
+    justify-content: flex-start;
+  }
+  .workActions button,
+  .workHead button,
+  .workFootActions button {
+    padding-inline: 9px;
+  }
+  .workFoot, .workFootActions, .workHead > div,
+  #below, #status {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  dialog {
+    padding: 18px 15px;
+    width: calc(100% - 24px);
+  }
+}
+@media (max-width: 426px) {
+  dialog .row:has(select),
+  dialog .row:has(input[type="number"]) {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  dialog .row select,
+  dialog .row input[type="number"] {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .identity b,
+  #sessionJump i {
+    display: none;
+  }
+  .seg {
+    display: flex;
+    width: 100%;
+  }
+  .seg button {
+    flex: 1;
+  }
+}
+
+.localChecks {
+  margin-top: 15px;
+  display: grid;
+  gap: 8px;
+}
+.pageTests {
+  margin: 15px 0;
+}
+.pageTests > p {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.flowScreen {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--edge);
+  overflow-wrap: anywhere;
+}
+.flowScreen small {
+  display: block;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.selectable {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.rehearsalBtn {
+  width: 100%;
+}
+.rehearsalRows {
+  background: var(--base);
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+  margin: 14px 0;
+  padding-inline: 15px;
+}
+.rehearsalRow {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  padding-block: 14px;
+  gap: 12px;
+}
+.rehearsalRow + .rehearsalRow {
+  border-top: 1px solid var(--edge);
+}
+.rehearsalRow span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #d3dbea;
+  font-size: 13px;
+}
+.rehearsalRow svg, .rehearsalBtn svg {
+  width: 17px;
+  height: 17px;
+  color: var(--mint);
+}
+.rehearsalRow strong {
+  font-weight: 600;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+
+/* Project map */
+dialog:has(#mapView) {
+  width: min(790px, 94vw);
+}
+.mapSearch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 15px 0;
+}
+.mapSearch input {
+  min-width: 0;
+  margin: 0;
+}
+.mapColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  margin: 12px 0;
+  border: 1px solid var(--edge);
+  background: var(--base);
+  border-radius: 13px;
+  overflow: hidden;
+}
+#mapList, #mapDetail {
+  padding: 10px;
+  overflow: auto;
+  min-height: 200px;
+  max-height: min(48vh, 450px);
+  scrollbar-width: thin;
+}
+#mapDetail {
+  background: var(--sheet);
+  border-left: 1px solid var(--edge);
+  padding: 17px 18px;
+}
+#mapView [data-path] {
+  display: block;
+  color: #cbd7eb;
+  border-radius: 7px;
+  padding: 9px 10px;
+  text-align: left;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+#mapView [data-path]:hover {
+  background: #ffffff0c;
+}
+#mapView [data-path][aria-pressed="true"] {
+  background: #58e5c018;
+  color: var(--mint);
+}
+#mapSelected {
+  line-height: 1.55;
+  margin: 0 0 12px;
+  color: var(--mint);
+  font-weight: 600;
+  font-size: 16px;
+}
+#mapDetail h4 {
+  margin: 13px 0 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+#mapDetail [data-path] {
+  border-left: 2px solid #ac98ff60;
+  border-radius: 0 7px 7px 0;
+  padding-block: 7px;
+}
+@media (max-width: 580px) {
+  .mapColumns { grid-template-columns: minmax(0, 1fr); }
+  #mapList, #mapDetail { min-height: 0; }
+  #mapList { max-height: 20vh; }
+  #mapDetail { max-height: 31vh; border: 0; border-top: 1px solid var(--edge); }
+}
+
+.jobWait {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.jobWait b {
+  font-weight: 500;
+  color: #ffc078;
+}
+.jobWait svg {
+  width: 14px;
+  color: #ffc078;
+}
+@media (max-width: 580px) {
+  .jobWait { grid-column: 1 / -1; }
+}
+
+
+/* The highlighted slot is the first account Neon will inspect. */
+.switchTitle h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+button.node {
+  padding: 0;
+}
+.node.cooling {
+  color: #ffd492;
+  background: #30261e;
+  border: 1px dashed #c39252;
+}
+.node.skipped {
+  color: #9cabbe;
+  border-style: dashed;
+  background: #141f2d;
+}
+.node:hover:not(:disabled) {
+  border-color: var(--mint);
+}
+.routeList {
+  list-style: none;
+  padding: 0;
+  margin: 18px 0;
+}
+.routeList li {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 13px 0;
+  border-bottom: 1px solid #283649;
+  overflow-wrap: anywhere;
+}
+.routeList small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.routeNumber {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  border-radius: 50%;
+  background: #1e2c40;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.routeNumber.next {
+  background: #16433c;
+  color: var(--mint);
+  border: 1px solid #50daba;
+}
+
+
+.conversationActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.conversationActions button {
+  margin-left: 0;
+}
+@media (max-width: 500px) {
+  .sessionTools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #sessionRows {
+    max-height: max(140px, 83vh - 280px);
+  }
+  .doctorRow {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    justify-items: start;
+    gap: 6px;
+  }
+  .doctorRow div {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .conversationRow {
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+  .conversationActions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}

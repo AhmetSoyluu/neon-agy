@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +26,8 @@ type Options struct {
 	lease                                    *conversationLease
 	sameTrustedFolder                        bool
 	normalPermissions, skipPermissions       bool
+	inspectOnly                              bool
+	selector                                 string
 	ID, Model, Prompt                        string
 	Args                                     []string
 	Print, Continue, Pending                 bool
@@ -46,8 +50,23 @@ func options(argv []string) (Options, error) {
 			o.noRetry = true
 		case "--onayli":
 			o.normalPermissions = true
+		case "--incele":
+			if o.inspectOnly {
+				return o, errors.New("tek bir --incele seçeneği kullanın")
+			}
+			o.inspectOnly = true
 		case "devam", "-c", "--continue":
+			if o.Continue {
+				return o, errors.New("tek bir devam seçeneği kullanın")
+			}
 			o.Continue = true
+			if key == "devam" && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+				if !shortConversationID.MatchString(args[0]) && !conversationID.MatchString(args[0]) {
+					return o, errors.New("8 karakterlik veya tam konuşma kimliği gerekli")
+				}
+				o.selector = args[0]
+				args = args[1:]
+			}
 		case "--sandbox":
 			o.Args = append(o.Args, key)
 		case "--disable-slash-commands":
@@ -78,6 +97,9 @@ func options(argv []string) (Options, error) {
 		default:
 			return o, fmt.Errorf("desteklenmeyen seçenek %q. Komutlar için neon yardim", key)
 		}
+	}
+	if o.inspectOnly && (!o.Continue || o.Prompt != "") {
+		return o, errors.New("mesaj göndermeden açmak için neon devam [KİMLİK] --incele kullanın")
 	}
 	if o.ID != "" && o.Continue {
 		return o, errors.New("tek bir devam seçeneği kullanın")
@@ -112,13 +134,36 @@ func (o Options) cliArgs(settings string) []string {
 }
 
 type Bookmark struct {
-	ID      string `json:"id"`
-	Model   string `json:"model,omitempty"`
-	Pending bool   `json:"pending"`
+	ID         string `json:"id"`
+	Model      string `json:"model,omitempty"`
+	Pending    bool   `json:"pending"`
+	NeedsCheck bool   `json:"needs_check,omitempty"`
+	Confirm    bool   `json:"confirm,omitempty"`
+	Sandbox    bool   `json:"sandbox,omitempty"`
+	Plan       bool   `json:"plan,omitempty"`
+	NoRetry    bool   `json:"no_retry,omitempty"`
+}
+
+// Only persist explicit restrictions. Never save a skip-permissions flag,
+// additional directory, tool argument or arbitrary text from the CLI.
+func (o Options) bookmarkFor(id, model string, pending bool, observed Outcome) Bookmark {
+	mode := observed.Mode
+	if mode == "" {
+		if i := slices.Index(o.Args, "--mode"); i >= 0 && i+1 < len(o.Args) {
+			mode = o.Args[i+1]
+		}
+	}
+	return Bookmark{
+		ID: id, Model: model, Pending: pending, Confirm: o.normalPermissions, NoRetry: o.noRetry,
+		Sandbox: observed.Sandbox || slices.Contains(o.Args, "--sandbox"), Plan: mode == "plan",
+	}
 }
 
 func (a *App) bookmarkFile() string {
-	digest := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(a.cwd))))
+	return a.bookmarkAt(longPathSpelling(a.cwd))
+}
+func (a *App) bookmarkAt(path string) string {
+	digest := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(path))))
 	return filepath.Join(a.root, "sessions", fmt.Sprintf("%x.json", digest))
 }
 func (a *App) bookmark(b Bookmark) error {
@@ -129,32 +174,47 @@ func (a *App) bookmark(b Bookmark) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(b)
 	unlock, err := a.guard(bookmarkGuard)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return atomicWrite(path, data)
+	return a.updateSessions(b)
 }
 
 func (a *App) restore(o *Options) error {
 	if o.Continue {
-		var saved Bookmark
-		b, err := os.ReadFile(a.bookmarkFile())
-		if err != nil || json.Unmarshal(b, &saved) != nil || !conversationID.MatchString(saved.ID) {
-			return errors.New("bu klasörde kayıtlı Neon konuşması yok. Yeni konuşma için neon, mevcut bir konuşma için neon --conversation KİMLİK")
+		saved, err := a.selectBookmark(o.selector)
+		if err != nil {
+			return err
 		}
 		o.ID = saved.ID
+		if saved.Confirm {
+			o.normalPermissions = true
+			o.skipPermissions = false
+		}
+		if saved.Sandbox && !slices.Contains(o.Args, "--sandbox") {
+			o.Args = append(o.Args, "--sandbox")
+		}
+		if saved.Plan && !slices.Contains(o.Args, "--mode") {
+			o.Args = append(o.Args, "--mode", "plan")
+		}
+		o.noRetry = o.noRetry || saved.NoRetry
 		if o.Model == "" {
 			o.Model = saved.Model
 		}
-		if o.Prompt == "" && saved.Pending {
-			o.Prompt = resumeMessage
-			o.Pending = true
+		if o.Prompt == "" {
+			o.inspectOnly = o.inspectOnly || saved.NeedsCheck
+			if saved.Pending && !o.inspectOnly {
+				o.Prompt = resumeMessage
+				o.Pending = true
+			}
 		}
 	}
 	if o.ID != "" && !a.saved(o.ID) {
+		if a.backupTimeHere(o.ID) > 0 {
+			return fmt.Errorf("konuşma dosyası eksik. Yedeği mesaj göndermeden açmak için neon kurtar %s", o.ID)
+		}
 		return fmt.Errorf("konuşma verisi bulunamadı (%s). Yeni bir göreve başlanmadı", o.ID)
 	}
 	return nil
@@ -180,6 +240,8 @@ type Outcome struct {
 	Sandbox                          bool
 	Err                              error
 }
+
+func (r Outcome) startedTurn() bool { return r.Input || r.Progress || r.Tool }
 
 type runFunc func(int, Options) Outcome
 
@@ -211,6 +273,13 @@ func (a *App) selectForTurn(n int) error {
 	}
 	a.record("switched", n, prev)
 	return nil
+}
+
+func (a *App) turnWriter() io.Writer {
+	if a.turnLog != nil {
+		return a.turnLog
+	}
+	return os.Stderr
 }
 
 func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account) (failure error) {
@@ -245,7 +314,7 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 	}
 	defer done()
 	defer func() {
-		if a.flow != nil {
+		if a.flow != nil || errors.Is(failure, context.Canceled) {
 			return
 		}
 		if failure != nil {
@@ -254,10 +323,13 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			a.alert("done", 0)
 		}
 	}()
+	if o.inspectOnly {
+		fmt.Fprintln(a.turnWriter(), "  Neon • Konuşma mesaj gönderilmeden açılacak. Devam etmeden önce son adımı kontrol edin.")
+	}
 	previous := 0
 	pool := a.accountPool()
 	for {
-		if err := lifetime.Err(); err != nil {
+		if err := o.checkInterrupt(); err != nil {
 			return err
 		}
 		n, err := a.chooseWithWait(&pool, o, inspect)
@@ -265,33 +337,52 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			if a.cfg.Manual {
 				err = fmt.Errorf("otomatik geçiş kapalı. neon panel ile hesap seçebilirsiniz. %w", err)
 			}
+			if o.inspectOnly && conversationID.MatchString(o.ID) {
+				return fmt.Errorf("%w. Hesap hazır olduğunda aynı klasörde neon devam %s --incele ile açın", err, o.ID[:8])
+			}
 			if o.Pending {
-				return fmt.Errorf("%w. Kaydedildi. Aynı klasörde neon devam ile sürdürün", err)
+				return fmt.Errorf("%w. Kaydedildi. Aynı klasörde neon devam %s ile sürdürün", err, o.ID[:8])
 			}
 			return err
 		}
-		if err := lifetime.Err(); err != nil {
+		if err := o.checkInterrupt(); err != nil {
 			return err
 		}
 		if err := a.activate(n, previous, &pool); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "\n  Neon • Hesap %d/3", n)
+		fmt.Fprintf(a.turnWriter(), "\n  Neon • Hesap %d/3", n)
 		if o.Pending {
-			fmt.Fprintf(os.Stderr, " • %s sürdürülüyor", o.ID[:8])
+			fmt.Fprintf(a.turnWriter(), " • %s sürdürülüyor", o.ID[:8])
 		}
-		fmt.Fprintln(os.Stderr)
+		fmt.Fprintln(a.turnWriter())
 		previous = n
 		if o.Print {
 			a.progress("working", o.Model)
 		} else {
 			a.progress("opening", o.Model)
 		}
+		// A continuation might run a tool before its answer is recorded.
+		// Persist the dispatch under the conversation lease, so a crash
+		// cannot silently submit it a second time. A subsequent confirmed
+		// quota stop re-arms the normal handoff below.
+		if o.Pending && o.role == "" {
+			if err := a.beginContinuation(o); err != nil {
+				return err
+			}
+		}
 		result := a.runRecoverable(n, o, run)
 		if err := lifetime.Err(); err != nil {
 			return err
 		}
 		if result.Model != "" {
+			// /model may cross a quota boundary while the CLI is open.
+			// The hub remembers deadlines per group. Per-turn exclusions
+			// belong to the old group; keep only the circular order.
+			if group(o.Model) != group(result.Model) {
+				pool = a.accountPool()
+				pool.start = n%slots + 1
+			}
 			o.Model = result.Model
 		}
 		if result.ID != "" {
@@ -303,7 +394,24 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			}
 			o.ID = result.ID
 		}
-		if result.Err != nil {
+		if o.inspectOnly {
+			// Merely viewing a pending or uncertain record must not consume
+			// it, change the most recent selection, or trigger a retry.
+			if !result.startedTurn() {
+				if result.Err != nil {
+					return result.Err
+				}
+				if result.Quota || !result.Finished {
+					return errors.New("inceleme sona erdi. Yeni mesaj gönderilmedi")
+				}
+				return nil
+			}
+			o.inspectOnly = false
+		}
+		if result.Err != nil && !result.Quota {
+			if o.Pending && o.role == "" && conversationID.MatchString(o.ID) {
+				return fmt.Errorf("%w. Son adımı kontrol etmek için neon devam %s --incele", result.Err, o.ID[:8])
+			}
 			return result.Err
 		}
 		if result.Quota {
@@ -315,10 +423,11 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 				return err
 			}
 			pending := result.Quota && (result.Input || result.Progress || o.Pending)
-			b := Bookmark{o.ID, o.Model, pending}
+			b := o.bookmarkFor(o.ID, o.Model, pending, result)
+			b.NeedsCheck = pending && result.Err != nil
 			if pending && o.role == "" && !a.preferences().NoBackup {
 				if e := a.backup(b, result.Sandbox || slices.Contains(o.Args, "--sandbox")); e != nil {
-					fmt.Fprintln(os.Stderr, "  Neon • Ek yedek oluşturulamadı. CLI kaydı kullanılacak.", e)
+					fmt.Fprintln(a.turnWriter(), "  Neon • Ek yedek oluşturulamadı. CLI kaydı kullanılacak.", e)
 				}
 			}
 			if o.role == "" {
@@ -327,6 +436,12 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 				}
 			}
 		}
+		if result.Err != nil {
+			if o.ID != "" && a.saved(o.ID) && o.role == "" {
+				return fmt.Errorf("%w. Son adımı kontrol etmek için neon devam %s --incele", result.Err, o.ID[:8])
+			}
+			return result.Err
+		}
 		if !result.Quota {
 			if !result.Finished {
 				return errors.New("CLI turu tamamlanmadı")
@@ -334,7 +449,12 @@ func (a *App) execute(o Options, run runFunc, inspect func(int, string) Account)
 			return nil
 		}
 		a.record("empty", n, 0)
-		fmt.Fprintf(os.Stderr, "\n  Hesap %d • Kota tükendi.\n", n)
+		fmt.Fprintf(a.turnWriter(), "\n  Hesap %d • Kota tükendi.\n", n)
+		// The bookmark and backup are durable. A user who interrupted
+		// the handoff need not wait for one more status subprocess.
+		if err := o.checkInterrupt(); err != nil {
+			return err
+		}
 		// Refresh the retry time after a long session. The model may
 		// have changed since preflight via /model in the native UI.
 		_, reset := inspect(n, o.Model).q.exhausted()

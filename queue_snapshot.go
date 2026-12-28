@@ -35,7 +35,7 @@ func (a *App) includePrevious(id, base string) (string, string, error) {
 			continue
 		}
 		f := filepath.Join(a.project, p)
-		if info, err := os.Lstat(f); err != nil || !info.Mode().IsRegular() || sensitive(p) || !strings.EqualFold(canonical(f), f) {
+		if info, err := os.Lstat(f); err != nil || !info.Mode().IsRegular() || sensitive(p) || !unredirected(f) {
 			return "", "", errors.New("önceki görevin dosyası doğrulanamadı")
 		}
 		extra = append(extra, p)

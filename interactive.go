@@ -54,14 +54,29 @@ func eventOptions(o Options, e Event) Outcome {
 	return res
 }
 
+// Never let the last turn's stop file close a newer foreground turn.
+// Creation times come from the two local helpers, not from model output.
+type terminalEvents struct{ busySince int64 }
+
+func (v *terminalEvents) current(e Event, s Stop, ok bool) bool {
+	if e.busy() && e.Observed > v.busySince {
+		v.busySince = e.Observed
+	}
+	return ok && (s.When == 0 || s.When >= v.busySince)
+}
+
+func (e Event) readyForHandoff() bool {
+	return !e.busy() && (e.State == "" || e.State == "idle" || e.State == "error")
+}
+
 // Return true only for terminal quota errors. Never interrupt a tool,
 // queued prompt, user cancellation, background job or manual approval.
 func shouldSwitch(e Event, s Stop, hasStop bool, confirmed bool) bool {
-	if e.busy() {
+	if !e.readyForHandoff() {
 		return false
 	}
 	if hasStop {
-		if s.ID == "" || !s.Idle || !s.Error || (e.ID != "" && e.ID != s.ID) {
+		if !conversationID.MatchString(s.ID) || s.Canceled || !s.Idle || !s.Error || (e.ID != "" && e.ID != s.ID) {
 			return false
 		}
 		return s.Quota || (confirmed && s.Ambiguous)
@@ -82,6 +97,14 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 	var exitKeys int
 	var pending Outcome
 	var tracker turnTracker
+	var events terminalEvents
+	var started bool
+	observeTurn := func(e Event, s Stop, ok bool) {
+		if e.State == "working" || e.State == "tool_use" ||
+			ok && conversationID.MatchString(s.ID) && (e.ID == "" || s.ID == e.ID) && c.submittedBefore(s.When) {
+			started = true
+		}
+	}
 	for {
 		select {
 		case <-lifetime.Done():
@@ -93,8 +116,11 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				stopChild(p.job, p.process)
 			}
 			if !switched.IsZero() {
-				if wait != nil {
+				// Only a supervisor-initiated exit on an idle, saved turn
+				// can treat the native Ctrl+C status as a clean handoff.
+				if wait != nil && (wait != controlExit || warned) {
 					pending.Err = wait
+					pending.Transient = false
 				}
 				return pending
 			}
@@ -102,11 +128,16 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				e = last
 			}
 			r := eventOptions(o, e)
-			if last, ok := readEvent[Stop](dir, "_stop"); ok && r.ID == "" {
+			last, ok := readEvent[Stop](dir, "_stop")
+			if ok && r.ID == "" {
 				r.ID = last.ID
 			}
+			if o.inspectOnly {
+				observeTurn(e, last, ok)
+				r.Input = started
+			}
 			r.Err = wait
-			if wait != nil && r.ID != "" && e.Queue == 0 && !strings.Contains(wait.Error(), "3221225786") {
+			if wait != nil && r.ID != "" && e.Queue == 0 && wait != controlExit {
 				r.Crash = true
 			}
 			r.Finished = wait == nil
@@ -134,6 +165,13 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				e = current
 			}
 			s, hasStop := readEvent[Stop](dir, "_stop")
+			hasStop = events.current(e, s, hasStop)
+			if o.inspectOnly && !started {
+				observeTurn(e, s, hasStop)
+				if !started {
+					continue
+				}
+			}
 			tracker.observe(a, e, s, hasStop)
 			if e.State == "tool_use" {
 				usedTool = true
@@ -141,7 +179,8 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 			if e.ID != "" && e.ID != seenID && a.saved(e.ID) && o.lease.claim(e.ID) == nil {
 				seenID = e.ID
 				if !o.Pending || o.ID != e.ID {
-					_ = a.bookmark(Bookmark{ID: e.ID, Model: eventOptions(o, e).Model})
+					observed := eventOptions(o, e)
+					_ = a.bookmark(o.bookmarkFor(e.ID, observed.Model, false, observed))
 				}
 			}
 			id := e.ID
@@ -149,7 +188,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				id = s.ID
 			}
 			// Wait for agy to flush its final state before requesting exit.
-			if id == "" || e.busy() || !c.quiet() || (hasStop && (!s.Idle || !s.Error || (!s.Quota && !s.Ambiguous && (!s.Transient || o.noRetry)))) || (!hasStop && e.State != "error") {
+			if id == "" || !e.readyForHandoff() || !c.quiet() || (hasStop && (s.Canceled || !s.Idle || !s.Error || (!s.Quota && !s.Ambiguous && (!s.Transient || o.noRetry)))) || (!hasStop && e.State != "error") {
 				attempt = time.Time{}
 				reported = false
 				confirmed, checked, check = false, false, nil
@@ -197,7 +236,7 @@ func (a *App) watch(c *Console, p *childTerm, n int, o Options, dir string) Outc
 				fmt.Fprintln(os.Stderr, "\n  Neon •", err)
 				continue
 			}
-			if err := a.bookmark(Bookmark{ID: id, Model: pending.Model, Pending: !retry}); err != nil {
+			if err := a.bookmark(o.bookmarkFor(id, pending.Model, !retry, pending)); err != nil {
 				fmt.Fprintln(os.Stderr, "\n  Neon • Devam bilgisi kaydedilemedi.", err)
 				continue
 			}
