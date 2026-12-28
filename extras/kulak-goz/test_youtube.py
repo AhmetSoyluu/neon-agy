@@ -173,6 +173,24 @@ class YouTubeTests(unittest.TestCase):
         (out / "dilim-01.mp4").write_bytes(b"normalized")
         return {"klasor": str(out), "dilimler": [{"dosya": "dilim-01.mp4"}]}
 
+    def test_delegation_retries_a_missing_layer_once_and_rejects_gaps(self):
+        args = ("izle", SHORT, "--sure", "25", "--is", self.root, "--json", "--gonder")
+        missing = dict(Slot=1, Read=True, Windows=[window(0, 13000), window(14000, 25000)],
+                       Response='{"findings":[],"summary":"untrusted"}')
+        full = dict(Slot=2, Read=True, Windows=[window(0, 25000)],
+                    Response='{"findings":[],"summary":"verified"}')
+        with patch.dict(kg.os.environ, {"NEON_KG_DELEGATE": "test"}), patch.object(kg, "hazirla", side_effect=self.prepared):
+            code, output, err = self.call(*args, worker=[missing, full])
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("untrusted", output)
+            piece = json.loads(output)["dilimler"][0]
+            self.assertEqual(piece["ozet"], "verified")
+            self.assertEqual(piece["kanit"]["kaynak_bitis_ms"] - piece["kanit"]["kaynak_baslangic_ms"], 25000)
+            code, output, _ = self.call(*args, "--yeniden", worker=[missing, missing])
+            self.assertNotEqual(code, 0)
+            self.assertNotIn("untrusted", output)
+            self.assertFalse(json.loads(output)["okundu"])
+
     def test_audio_only_plan_distinguishes_clock_from_source_visuals(self):
         args = ("dinle", SHORT, "--sure", "25", "--is", self.root, "--json", "--gonder")
         with patch.object(kg, "hazirla", side_effect=self.prepared):

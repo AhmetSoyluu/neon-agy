@@ -462,7 +462,7 @@ func (a *App) chooseQuotaSlot(p *Pool, model string, inspect func(int, string) A
 
 func (a *App) activate(n, previous int, p *Pool) error {
 	// A balancing decision must not silently change the preferred account.
-	if previous == 0 && p.balanced {
+	if (previous == 0 && p.balanced) || a.flow != nil && a.flow.delegation != nil {
 		a.cfg.Active = n
 	} else if err := a.selectForTurn(n); err != nil {
 		return err

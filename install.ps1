@@ -231,6 +231,8 @@ if (-not $NoPath) {
 }
 Write-Host "Neon installed in $target"
 if ($ClaudeCode) {
+    & (Join-Path $target 'neon.exe') claude kur
+    if ($LASTEXITCODE -ne 0) { throw 'Neon installed. Could not install the Claude Code /neon skill.' }
     & (Join-Path $target 'neon.exe') kulak-goz claude kur
     if ($LASTEXITCODE -ne 0) { throw 'Neon installed. Could not install the Claude Code skill. Check the message above.' }
 }

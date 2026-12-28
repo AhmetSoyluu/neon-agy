@@ -459,7 +459,11 @@ def _ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bicim=None):
     # sonsuz döngüye girdi (2026-12-08); ses bu yüzden 48 kHz'e çevrilir.
     return [ffmpeg, "-v", "error", "-y", "-i", str(saat),
             "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}", *kaynak_girdisi(kaynak, bicim),
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "1",
+            "-map", "0:v:0", "-map", "1:a:0",
+            # Copying the 1 fps clock also copies its reordered tail packets.
+            # Encode a precise end instead of adding a false silence after the audio.
+            "-vf", "fps=25", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+            "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "1",
             "-t", f"{uzunluk:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", str(cikti)]
 
 
@@ -564,6 +568,8 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
         tur = "video" if bilgi["video"] else "ses"
     if tur == "ses" and not bilgi["ses"]:
         raise Hata("Bu dosyada ses izi yok; dinlenecek bir şey bulunamadı.")
+    if tur == "video" and not bilgi["ses"] and os.environ.get("NEON_KG_DELEGATE"):
+        raise Hata("Bu videoda ses izi yok. Yalnız görüntü için kare komutunu kullanın.")
     if tur == "video" and not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok. Yalnız ses için `dinle` kullan.")
     if bilgi["sure"] > EN_UZUN_SURE:
@@ -777,6 +783,8 @@ def tek_cagri(neon, model, istem, cwd, dosya, zaman_asimi, kesit=False):
         raise Hata("Gönderilecek dosyada ses veya görüntü bulunamadı.")
     ilk, _, gorev = istem.partition("\n\n")
     aralik = okuma_araligi(bilgi["sure"], bilgi["video"])
+    if kesit and (not bilgi["ses"] or not bilgi["video"]):
+        raise Hata("Kesitte hem görüntü hem ses katmanı bulunmalı.")
     if kesit:
         aralik += (" Explicitly set VideoOptions.ContentLayers to [\"frames\", \"audio\"] in every read. "
                    "Set StartTime and EndTime in milliseconds on each window to cover the entire file without gaps.")
@@ -1036,17 +1044,38 @@ def incele(komut, args, video=None):
                                                                   dilimler[0], args.dil, tarz))
         return 0
     dur = ""
+    devir = bool(os.environ.get("NEON_KG_DELEGATE"))
+    izleme = devir and os.environ.get("NEON_KG_CHECKPOINT") == "1"
+    tamamlanan = {}
+    if izleme:
+        # A local job may resume only with the same source, settings, prompt
+        # and slice boundaries. Never send changed media on an old consent.
+        icerik = None
+        if not video:
+            with open(plan["imza"]["kaynak"], "rb") as f:
+                icerik = hashlib.file_digest(f, "sha256").hexdigest()
+        sinirlar = [(d["no"], d["baslangic"], d["bitis"]) for d in dilimler]
+        anahtar = hashlib.sha256(json.dumps(
+            [govde, model, args.dil, tarz, plan["imza"], icerik, sinirlar],
+            sort_keys=True, default=str).encode()).hexdigest()
+        kaydedilen = klasor.parent / "neon-checkpoints.json"
+        if kaydedilen.is_file():
+            kayitlar = json.loads(kaydedilen.read_text(encoding="utf-8"))
+            if kayitlar.get("key") != anahtar:
+                raise Hata("Kaynak veya dilimler değişti. Özgün dosyayı geri yükleyin veya yeni iş başlatın.")
+            tamamlanan = kayitlar["parts"]
 
     def is_yap(dilim):
         nonlocal dur
         yol = sonuc_kok / f"cevap-{dilim['no']:02d}.json"
-        if yol.is_file() and not args.yeniden:
+        onceki = tamamlanan.get(str(dilim["no"]))
+        if (onceki or yol.is_file()) and not args.yeniden:
             try:
-                eski = json.loads(yol.read_text(encoding="utf-8"))
+                eski = onceki or json.loads(yol.read_text(encoding="utf-8"))
                 # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
                 if (eski.get("durum") == "tamam" and eski.get("okundu") is True
                         and eski.get("hesap") in (1, 2, 3) and not eski.get("ihlal")
-                        and (not video or (isinstance(eski.get("kanit"), dict)
+                        and (not (video or devir) or (isinstance(eski.get("kanit"), dict)
                                           and eski["kanit"].get("ses") is True
                                           and eski["kanit"].get("goruntu") is True))
                         and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None):
@@ -1060,15 +1089,30 @@ def incele(komut, args, video=None):
             with contextlib.ExitStack() as stack:
                 calisma = stack.enter_context(youtube_dilimi(video, plan, dilim)) if video else klasor
                 kayit = tek_cagri(neon, model, istem, calisma, dilim["dosya"], args.zaman_asimi,
-                                  kesit=video is not None)
+                                  kesit=video is not None or devir)
+                # Retry an incomplete read or invalid structure once, within the
+                # same encrypted task budget. Never retry quota and policy errors.
+                if devir and not kayit.get("kota") and (
+                        kayit.get("hata", "").startswith("Kesitin tamamında")
+                        or (kayit.get("okundu") and bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None)):
+                    kayit = tek_cagri(neon, model, istem + "\nRead full frames and audio ranges without gaps. Return valid JSON.",
+                                      calisma, dilim["dosya"], args.zaman_asimi, kesit=True)
+            if devir and "çağrı sınırı" in str(kayit.get("hata", "")):
+                dur = "devir çağrı bütçesi dolduğu için çağrılmadı"
             if kayit.get("kota"):
                 dur = "kota dolduğu için çağrılmadı"
         except (yt.BaglantiHatasi, Hata) as hata:
-            if not video:
+            if not video and not devir:
                 raise
             dur = "önceki dilim işlenemediği için bekliyor"
             kayit = {"durum": "hata", "okundu": False, "hata": str(hata)}
         yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
+        if (izleme and kayit.get("durum") == "tamam" and kayit.get("okundu") and not kayit.get("ihlal")
+                and kayit.get("kanit") and bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is not None):
+            olay = {"key": anahtar, "no": dilim["no"], "start": round(dilim["baslangic"] * 1000),
+                    "end": round(dilim["bitis"] * 1000), "record": {k: kayit.get(k) for k in
+                    ("durum", "okundu", "kanit", "hesap", "model", "yanit")}}
+            print("NEON_CHECKPOINT " + json.dumps(olay, ensure_ascii=False), flush=True)
         yaz(f"  dilim {dilim['no']} · hesap {kayit.get('hesap') or '-'} · {kayit['durum']}", flush=True)
         return dilim, kayit, False
 
@@ -1085,6 +1129,9 @@ def incele(komut, args, video=None):
             satir["kanit"] = dict(kayit["kanit"])
             if tur == "ses":
                 satir["kanit"].update(goruntu=False, zaman_gostergesi=True)
+            if devir:
+                satir["kanit"]["kaynak_baslangic_ms"] = round(dilim["baslangic"] * 1000)
+                satir["kanit"]["kaynak_bitis_ms"] = round(dilim["bitis"] * 1000)
         if kayit.get("ihlal"):
             satir["ihlal"] = ", ".join(sorted({str(a.get("ad")) for a in kayit["ihlal"]}))
         if kayit.get("hata"):

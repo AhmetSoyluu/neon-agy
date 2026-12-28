@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -26,6 +27,9 @@ type mediaExit int
 func (e mediaExit) Error() string { return fmt.Sprintf("Kulak ve Göz çıkış kodu %d", e) }
 
 func mediaCommand(args []string) error {
+	return runMedia(args, os.Stdout, os.Stderr, "", "")
+}
+func runMedia(args []string, stdout, stderr io.Writer, id, project string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -74,8 +78,14 @@ func mediaCommand(args []string) error {
 	}
 	prefix = append(prefix, "-I", "-B", "-X", "utf8", "-u", filepath.Join(dir, "kulak_goz.py"))
 	cmd := exec.Command(python, append(prefix, args...)...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "NEON_KG_EXE="+self)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Env = append(os.Environ(), "NEON_KG_EXE="+self, "NEON_KG_DELEGATE="+id, "NEON_KG_PROJECT="+project)
+	if _, ok := stdout.(*mediaStream); ok && id != "" {
+		cmd.Env = append(cmd.Env, "NEON_KG_CHECKPOINT=1")
+	}
+	if id != "" || project != "" {
+		hideConsole(cmd)
+	}
 	// Private media tools take precedence only here, without changing PATH.
 	if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
 		tools := filepath.Join(local, "NeonAgy", "tools")
@@ -145,7 +155,32 @@ func manageClaudeSkill(config, exe, action string) error {
 		return errors.New("Neon kurulum yolu tek tırnak veya satır sonu içeremez")
 	}
 	body := []byte(strings.ReplaceAll(string(data), "@@NEON@@", filepath.ToSlash(exe)))
-	dir := filepath.Join(config, "skills", "kulak-goz")
+	return publishClaudeSkill(config, exe, action, "kulak-goz", body)
+}
+
+//go:embed extras/claude-neon/SKILL.md
+var neonSkillBody []byte
+
+func neonSkill(args []string) error {
+	if len(args) != 1 {
+		return errors.New("neon claude kur | durum | kaldir")
+	}
+	config := os.Getenv("CLAUDE_CONFIG_DIR")
+	if config == "" {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return e
+		}
+		config = filepath.Join(home, ".claude")
+	}
+	if !filepath.IsAbs(config) {
+		return errors.New("CLAUDE_CONFIG_DIR tam yol olmalı")
+	}
+	return publishClaudeSkill(config, "", args[0], "neon", neonSkillBody)
+}
+
+func publishClaudeSkill(config, exe, action, name string, body []byte) error {
+	dir := filepath.Join(config, "skills", name)
 	target := filepath.Join(dir, "SKILL.md")
 	for _, p := range []string{filepath.Dir(dir), dir, target} {
 		fi, e := os.Lstat(p)
@@ -162,7 +197,16 @@ func manageClaudeSkill(config, exe, action string) error {
 	}
 	exists := err == nil
 	if exists && !bytes.Equal(old, body) {
+		// Only replace the exact shipped /neon 6.1 template. Personal edits
+		// remain protected even if the user changed a single line.
+		prior := fmt.Sprintf("%x", sha256.Sum256(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n"))))
 		switch {
+		case name == "neon" && action == "kur" && prior == "a7f99878263580b8cbc7f9f81d2223a1f797bfb0801421aae82fcff109f91994":
+			if err := updateLegacySkill(dir, target, old, body); err != nil {
+				return err
+			}
+		case name != "kulak-goz":
+			return errors.New("mevcut /neon farklı, özel beceri korundu. " + target)
 		case action == "kur" && legacySkill(old, exe):
 			if err := updateLegacySkill(dir, target, old, body); err != nil {
 				return err
@@ -195,12 +239,12 @@ func manageClaudeSkill(config, exe, action string) error {
 				return closeErr
 			}
 		}
-		fmt.Println("Claude Code için /kulak-goz kuruldu. Yeni bir oturum açın.")
+		fmt.Printf("Claude Code için /%s kuruldu. Yeni bir oturum açın.\n", name)
 	case "durum":
 		if !exists {
-			return errors.New("Claude Code bağlantısı kurulu değil. neon kulak-goz claude kur")
+			return fmt.Errorf("Claude Code /%s kurulu değil", name)
 		}
-		fmt.Println("Claude Code /kulak-goz kurulu.")
+		fmt.Printf("Claude Code /%s kurulu.\n", name)
 	case "kaldir":
 		if exists {
 			if err = os.Remove(target); err != nil {
@@ -208,9 +252,9 @@ func manageClaudeSkill(config, exe, action string) error {
 			}
 			_ = os.Remove(dir) // Only if empty.
 		}
-		fmt.Println("Neon /kulak-goz bağlantısı kaldırıldı.")
+		fmt.Printf("Neon /%s bağlantısı kaldırıldı.\n", name)
 	default:
-		return errors.New("neon kulak-goz claude kur | durum | kaldir")
+		return errors.New("kur | durum | kaldir")
 	}
 	return nil
 }

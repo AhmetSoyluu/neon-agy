@@ -124,6 +124,8 @@ func dispatch(args []string) error {
 			return openDesktop()
 		case "simge":
 			return trayCommand(args[1:])
+		case "claude":
+			return neonSkill(args[1:])
 		case "kulak-goz":
 			return mediaCommand(args[1:])
 		case "sor", "izle", "dinle", "kare":
@@ -257,6 +259,11 @@ func dispatch(args []string) error {
 	switch command {
 	case "disk":
 		return a.diskCommand(args[1:])
+	case "_delegate":
+		if len(args) != 2 {
+			return errors.New("görev kimliği gerekli")
+		}
+		return a.delegateWorker(args[1])
 	case "kota":
 		return a.quotaPolicyCommand(args[1:], os.Stdout)
 	case "gece":
@@ -362,6 +369,7 @@ const helpText = `
   neon gorsel [KLASÖR]        Yerel index.html sayfasını iki boyutta görüntüle
   neon telefon                Mobil erişim ve eşleştirme komutları
   neon mcp                    Claude Code ve Codex için stdio sunucusu
+  neon claude kur             Claude Code için /neon becerisi (kur, durum, kaldir)
   neon disk [--json | temizle | sure GÜN] Önizlemeler ve geçici dosyalar, 0 = otomatik kapalı
   neon guncelle [kur | dogrula ZIP] GitHub sürümünü denetle, kur veya ZIP özetini doğrula
   neon swarm [--ajan ...] [--dal] "Görev"   Ayrı Git çalışma alanlarında planla, uygula ve sına

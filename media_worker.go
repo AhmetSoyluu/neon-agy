@@ -130,6 +130,11 @@ func mediaWorker(args []string) error {
 	if args[0] == "kontrol" {
 		return a.mediaStatus(req.Model)
 	}
+	if id := os.Getenv("NEON_KG_DELEGATE"); id != "" {
+		if e := a.bindMediaTask(id, os.Getenv("NEON_KG_PROJECT")); e != nil {
+			return e
+		}
+	}
 	dir, err := req.stage()
 	if err != nil {
 		return err
@@ -142,6 +147,14 @@ func mediaWorker(args []string) error {
 		current := req.forAccount(n, a.resolveMediaModel)
 		if current.Model != req.Model {
 			a.progress("working", current.Model)
+		}
+		if a.delegated() {
+			if e := a.reserveCall("media"); e != nil {
+				return mediaReply{}, Outcome{Err: e}
+			}
+			if e := a.noteDispatch("media", n, current.Model); e != nil {
+				return mediaReply{}, Outcome{Err: e}
+			}
 		}
 		reply, result := a.analyzeMedia(n, dir, current)
 		reply.Model = current.Model
@@ -263,6 +276,14 @@ func (a *App) mediaPool(model string, inspect func(int, string) Account, run fun
 }
 
 func (r *mediaReply) observe(e turnEvent, file string) error {
+	return r.observeFiles(e, []string{file}, []bool{r.Read})
+}
+func (r *mediaReply) observeFiles(e turnEvent, files []string, seen []bool) error {
+	if len(files) == 0 || len(seen) != len(files) {
+		return errors.New("medya listesi eksik")
+	}
+	file := files[0]
+	matched := -1
 	if e.Event == "result" && e.Result != nil && e.Result.Status == "SUCCESS" {
 		r.Response = e.Result.Response
 		r.Usage = e.Result.Usage
@@ -299,7 +320,8 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 			}
 			p = filepath.Join(filepath.Dir(file), p)
 		}
-		if !strings.EqualFold(filepath.Clean(p), filepath.Clean(file)) {
+		matched = slices.IndexFunc(files, func(allowed string) bool { return strings.EqualFold(filepath.Clean(p), filepath.Clean(allowed)) })
+		if matched < 0 {
 			return bad
 		}
 	}
@@ -307,7 +329,8 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 		return bad
 	}
 	if e.Step.State == "DONE" {
-		r.Read = true
+		seen[matched] = true
+		r.Read = !slices.Contains(seen, false)
 		if info.Parameters.VideoOptions != nil {
 			r.Windows = append(r.Windows, *info.Parameters.VideoOptions)
 		}
@@ -316,6 +339,9 @@ func (r *mediaReply) observe(e turnEvent, file string) error {
 }
 
 func (a *App) analyzeMedia(slot int, dir string, req mediaRequest) (mediaReply, Outcome) {
+	return a.analyzeFiles(slot, dir, req, []string{filepath.Join(dir, filepath.Base(req.File))})
+}
+func (a *App) analyzeFiles(slot int, dir string, req mediaRequest, files []string) (mediaReply, Outcome) {
 	ctx, cancel := context.WithTimeout(lifetime, time.Duration(req.Seconds+15)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cli, "--no-server", "--settings", "{\"useG1Credits\":false}",
@@ -333,8 +359,8 @@ func (a *App) analyzeMedia(slot int, dir string, req mediaRequest) (mediaReply, 
 	}
 	defer trackWorker(ctx, cmd)()
 	var reply mediaReply
-	file := filepath.Join(dir, filepath.Base(req.File))
-	result := scanTurn(pipe, io.Discard, io.Discard, func(e turnEvent) error { return reply.observe(e, file) })
+	seen := make([]bool, len(files))
+	result := scanTurn(pipe, io.Discard, io.Discard, func(e turnEvent) error { return reply.observeFiles(e, files, seen) })
 	if result.Err != nil {
 		cancel()
 		_ = pipe.Close()

@@ -37,6 +37,7 @@ type taskTemplate struct {
 }
 
 type taskItem struct {
+	Delegate                                          *delegation       `json:",omitempty"`
 	AdaptedTo                                         string            `json:",omitempty"`
 	IssueRef                                          string            `json:",omitempty"`
 	Repairs                                           []string          `json:",omitempty"`
@@ -62,8 +63,9 @@ type entry struct {
 	ID, Label string
 }
 type board struct {
-	RepairLimit                         *int `json:",omitempty"`
-	CallLimit                           int  `json:",omitempty"`
+	ProjectRoot                         string `json:",omitempty"`
+	RepairLimit                         *int   `json:",omitempty"`
+	CallLimit                           int    `json:",omitempty"`
 	Tasks                               []taskItem
 	History                             []entry
 	Templates                           []taskTemplate `json:",omitempty"`
@@ -75,6 +77,8 @@ type board struct {
 	Permission                          string
 }
 type automation struct {
+	checkState      string
+	delegation      *delegation
 	reuse           bool
 	qualityKey      string
 	resume          *workerPlan
@@ -99,10 +103,10 @@ func sanitizeError(err error) string {
 }
 
 func (a *App) boardPath() string {
-	return filepath.Join(a.root, "studio", projectHash(a.project)+".bin")
+	return filepath.Join(a.root, "studio", projectHash(a.boardProject())+".bin")
 }
 func loadPrivate(path string, v any) error {
-	data, e := os.ReadFile(path)
+	data, e := readStateFile(path)
 	if errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
@@ -153,6 +157,11 @@ func (a *App) alter(fn func(*board) error) error {
 	if e = fn(&b); e != nil {
 		return e
 	}
+	if b.AllowMCP {
+		b.ProjectRoot = a.boardProject()
+	} else {
+		b.ProjectRoot = ""
+	}
 	return savePrivate(a.boardPath(), b)
 }
 func (b *board) log(id, label string) {
@@ -195,7 +204,7 @@ func (b *board) makeRoom() error {
 		return nil
 	}
 	i := slices.IndexFunc(b.Tasks, func(t taskItem) bool {
-		if t.Owner != "" || t.WorkersPending && t.savedWorkers() > 0 {
+		if t.Owner != "" || t.Delegate != nil && t.Delegate.Resuming || t.WorkersPending && t.savedWorkers() > 0 {
 			return false
 		}
 		return t.Phase == "iptal" || t.Phase == "geri alındı" || t.Phase == "başarısız" || t.Phase == "değişiklik yok" || t.Phase == "tamamlandı"
@@ -249,6 +258,9 @@ func (a *App) retryTask(id string) (string, error) {
 		if orig == nil {
 			return errors.New("görev bulunamadı")
 		}
+		if orig.Delegate != nil {
+			return errors.New("devir görevini Neon MCP üzerinden gözden geçirin")
+		}
 		if orig.Phase != "başarısız" && orig.Phase != "iptal" && orig.Phase != "değişiklik yok" {
 			return errors.New("yalnız başarısız, iptal edilmiş veya değişiklik olmayan görev tekrarlanabilir")
 		}
@@ -280,6 +292,8 @@ func (a *App) retryTask(id string) (string, error) {
 
 // Serialize operations that may publish or discard results in the same
 // project. Interactive conversations and other projects remain independent.
+var errQueueBusy = errors.New("bu projenin görev kuyruğu zaten çalışıyor")
+
 func (a *App) lockQueue() (func(), error) {
 	// A mutex scoped to the project disappears even after a power loss.
 	h, e := windows.CreateMutex(nil, false, winText("Local\\Neon.Queue."+projectHash(a.project)))
@@ -287,7 +301,10 @@ func (a *App) lockQueue() (func(), error) {
 		if h != 0 {
 			windows.CloseHandle(h)
 		}
-		return nil, errors.New("bu projenin görev kuyruğu zaten çalışıyor")
+		if errors.Is(e, windows.ERROR_ALREADY_EXISTS) {
+			return nil, errQueueBusy
+		}
+		return nil, e
 	}
 	return func() { windows.CloseHandle(h) }, nil
 }
@@ -372,7 +389,14 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 				if only != "" && t.ID != only {
 					continue
 				}
-				if saved != nil {
+				if saved == nil && t.Delegate != nil {
+					if t.ID != a.delegateID || t.Phase != delegatePending || t.Owner != "" || !t.BranchOnly {
+						continue
+					}
+					if err := t.Delegate.allowed(b); err != nil {
+						return err
+					}
+				} else if saved != nil {
 					if !saved.matches(&t) {
 						return errors.New("görev durumu değişti")
 					}
@@ -389,6 +413,12 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 				}
 				next = t
 				startedAt = time.Now().UnixMilli()
+				if t.Delegate != nil {
+					if e := t.Delegate.allowed(b); e != nil {
+						return e
+					}
+					t.Delegate.Resuming = false
+				}
 				b.Tasks[i].Owner = worker.job.Key
 				b.Tasks[i].Phase = "hazırlanıyor"
 				b.Tasks[i].Started = startedAt
@@ -414,15 +444,17 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 		}
 		ran = true
 		agents := next.Agents
-		if agents == 0 {
+		if agents == 0 && next.Delegate == nil {
 			agents = defaultAgents
 		}
 		runner := *a
-		runner.flow = &automation{id: next.ID, agent: agent, agents: agents, branch: next.BranchOnly}
+		runner.flow = &automation{id: next.ID, agent: agent, agents: agents, branch: next.BranchOnly, delegation: next.Delegate}
 		runner.branchMode = next.BranchOnly
 		if saved != nil {
 			runner.flow.resume = saved
 			runner.flow.model = saved.Model
+		} else if next.Delegate != nil {
+			runner.flow.model = neonBoss
 		} else if agent != nil && a.cli != "" {
 			runner.flow.model = a.selectModelFor(next.Task, modelTier)
 			if runner.flow.model != "" {
@@ -434,8 +466,15 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 		taskCheck := check
 		if taskCheck == nil {
 			taskCheck = verifyWithLogFor(checkProfile)
+			if next.Delegate != nil {
+				taskCheck = runner.delegatedChecks(checkProfile)
+			}
 		}
-		e = runner.swarm([]string{next.Task}, agent, taskCheck)
+		if next.Delegate != nil && next.Delegate.PatchOnly {
+			e = runner.patchOnlyRun(next.Task, agent, taskCheck)
+		} else {
+			e = runner.swarm([]string{next.Task}, agent, taskCheck)
+		}
 		phase := "tamamlandı"
 		if e != nil {
 			phase = "başarısız"
@@ -455,6 +494,14 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 			}
 			t.Finished = finishedAt
 			t.Error = sanitizeError(e)
+			if t.Delegate != nil && t.Delegate.PatchOnly {
+				t.StartHead, t.Checkpoint, t.Workspace, t.WorkerDir, t.Base = "", "", "", "", ""
+				t.WorkersPending = false
+				t.Review = nil
+			}
+			if e != nil && t.Delegate != nil && t.Delegate.Cancel {
+				t.Phase = "iptal"
+			}
 			t.Owner = ""
 		})
 		if err != nil {
@@ -567,7 +614,7 @@ func (a *App) pruneTasks() (int, error) {
 	err := a.alter(func(b *board) error {
 		kept := b.Tasks[:0]
 		for _, t := range b.Tasks {
-			done := t.Owner == "" && !(t.WorkersPending && t.savedWorkers() > 0) && slices.Contains([]string{"tamamlandı", "iptal", "geri alındı", "değişiklik yok", "başarısız"}, t.Phase)
+			done := t.Owner == "" && (t.Delegate == nil || !t.Delegate.Resuming) && !(t.WorkersPending && t.savedWorkers() > 0) && slices.Contains([]string{"tamamlandı", "iptal", "geri alındı", "değişiklik yok", "başarısız"}, t.Phase)
 			if done {
 				removed++
 				continue
@@ -939,6 +986,14 @@ func (a *App) projectOptions(args []string) error {
 					b.CheckProfile = "siki"
 				default:
 					return errors.New("kontrol değeri test veya siki olmalı")
+				}
+				return nil
+			}
+			// Re-index an old path hash only. This command has no way to
+			// enable MCP on a previously disabled project.
+			if args[0] == "mcp" && args[1] == "dizinle" {
+				if !b.AllowMCP || !unredirected(a.project) {
+					return errors.New("önce mevcut bir MCP proje izni gerekli")
 				}
 				return nil
 			}

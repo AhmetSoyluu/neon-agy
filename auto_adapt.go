@@ -172,6 +172,9 @@ func (a *App) prepareAdapted(id string) (string, error) {
 		if !old.matches(prior) {
 			return errors.New("ilk görev kaydı bulunamadı")
 		}
+		if prior.Delegate != nil {
+			return errors.New("MCP devri aynı başlangıç commitinde sürdürülmeli")
+		}
 		if err := budgetError(prior, b); err != nil {
 			return err
 		}

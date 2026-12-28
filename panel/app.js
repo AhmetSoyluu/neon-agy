@@ -541,7 +541,7 @@
           ? 'Çalışıyor'
           : waiting + ' sırada';
     const release = state.Release;
-    const version = state.Version || '6.0.0';
+    const version = state.Version || '6.2.0';
     const shortVer = version.split('.').slice(0, 2).join('.');
     const list = boardMode ? drawBoard(items, board) : renderWorkRows(items, board);
     const filterBar = items.length
@@ -728,7 +728,7 @@
       : '';
     modal(
       'Sistem durumu',
-      `<p class="hint">Neon ${esc(rep?.version || state.Version || '6.0.0')} · Salt okunur yerel denetim</p>${banner}<div class="doctorList">${rows}</div>
+      `<p class="hint">Neon ${esc(rep?.version || state.Version || '6.2.0')} · Salt okunur yerel denetim</p>${banner}<div class="doctorList">${rows}</div>
        <div class="localChecks">
          <button class="outlined rehearsalBtn" data-cmd="rehearse">${icon('swap')}Çevrimdışı geçiş provası</button>
          ${state.StudioRoot ? `<button class="outlined rehearsalBtn" data-cmd="projectMap">${icon('map')}Proje haritası</button>

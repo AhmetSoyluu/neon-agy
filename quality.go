@@ -268,7 +268,11 @@ func (a *App) taskDiff(id string) (taskPatchView, error) {
 	}
 	var v verifiedPatch
 	if loadPrivate(a.patchFile(id), &v) == nil && len(v.Patch) > 0 {
-		patch, truncated := sanitizePatchText(v.Patch, 96000)
+		limit := 96000
+		if t.Delegate != nil && t.Delegate.PatchOnly {
+			limit = 144000
+		}
+		patch, truncated := sanitizePatchText(v.Patch, limit)
 		return taskPatchView{Patch: patch, Files: v.Files, Truncated: truncated}, nil
 	}
 	if checkpointID.MatchString(t.Workspace) && t.Base != "" {
@@ -420,7 +424,16 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 			issue = kind + " hatası: " + err.Error()
 			_ = a.stage("Test başarısız")
 		} else {
-			if err = a.stage("Test ve biçim kontrolü tamamlandı"); err != nil {
+			label := "Test ve biçim kontrolü tamamlandı"
+			if a.delegated() {
+				switch a.flow.checkState {
+				case "env_error":
+					label = "Biçim uygun • Test ortamı eksik"
+				case "not_found":
+					label = "Biçim uygun • Çalışan test yok"
+				}
+			}
+			if err = a.stage(label); err != nil {
 				return nil, nil, err
 			}
 			if flowPlan != nil {
@@ -443,6 +456,12 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 			if issue == "" {
 				if err = a.stage("Bağımsız kod incelemesi"); err != nil {
 					return nil, nil, err
+				}
+				if a.delegated() {
+					after, paths, err := collectPatch(dir, base)
+					if err != nil || !bytes.Equal(after, patch) || !slices.Equal(paths, names) {
+						return nil, nil, errors.New("test sırasında yama değişti, inceleme çağrısı yapılmadı")
+					}
 				}
 				d, x := reviewInput(dir, base)
 				if x != nil {
@@ -513,7 +532,7 @@ type verifiedPatch struct {
 }
 
 func (a *App) patchFile(id string) string {
-	return filepath.Join(a.root, "transactions", projectHash(a.project), id+".bin")
+	return filepath.Join(a.root, "transactions", projectHash(a.boardProject()), id+".bin")
 }
 func (a *App) preparePatch(dir, base string, patch []byte, names []string) error {
 	head, e := gitText(a.project, "rev-parse", "HEAD")
@@ -808,7 +827,7 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 		return e
 	}
 	defer stop()
-	worker.flow = &automation{id: id, agent: agent, branch: t.BranchOnly, head: t.StartHead, reuse: reuse, model: t.Model}
+	worker.flow = &automation{id: id, agent: agent, branch: t.BranchOnly, head: t.StartHead, reuse: reuse, model: t.Model, delegation: t.Delegate}
 	if e = a.alter(func(current *board) error {
 		x := current.find(id)
 		if x == nil || current.Blocked || x.Phase != t.Phase || x.Owner != "" {
@@ -818,7 +837,15 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 			return err
 		}
 		x.Owner = worker.job.Key
+		if x.Delegate != nil {
+			if err := x.Delegate.allowed(current); err != nil {
+				return err
+			}
+			x.Delegate.Resuming = false
+		}
 		x.Phase = "Yeniden denetleniyor"
+		x.Error = ""
+		x.Finished = 0
 		x.Files = nil
 		x.Summary = ""
 		if !reuse {
@@ -832,7 +859,9 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 	}); e != nil {
 		return e
 	}
-	if a.cli != "" {
+	if t.Delegate != nil {
+		check = worker.delegatedChecks(b.CheckProfile)
+	} else if a.cli != "" {
 		worker.flow.model = a.selectModelFor(t.Task, b.ModelTier)
 		if worker.flow.model != "" {
 			_ = a.update(id, "", func(x *taskItem) { x.Model = worker.flow.model })
@@ -851,6 +880,9 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 	}
 	err := a.update(id, phase, func(x *taskItem) {
 		x.Phase = phase
+		if e != nil && x.Delegate != nil && x.Delegate.Cancel {
+			x.Phase = "iptal"
+		}
 		x.Owner = ""
 		x.Finished = time.Now().UnixMilli()
 		x.Error = sanitizeError(e)

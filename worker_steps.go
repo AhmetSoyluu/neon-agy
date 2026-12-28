@@ -13,6 +13,7 @@ import (
 // Unmerged results are private to one task. No command, absolute path,
 // session token or external side effect is replayed from this record.
 type workerPlan struct {
+	Models                                           []string
 	ID, Project, Checkpoint, Base, Head, Goal, Model string
 	Branch                                           bool
 	Tasks                                            []string
@@ -143,6 +144,22 @@ const workerInstruction = "Yalnız bu çalışma kopyasında verilen bölümü u
 func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string, create func(string) (string, error), agent swarmAgent) ([]swarmResult, error) {
 	count := len(plan.Tasks)
 	roles := workerRoles(count)
+	workerBase := plan.Base
+	if a.delegated() {
+		if d := a.flow.delegation; d.Seed != "" {
+			workerBase = d.Seed
+		}
+		for i, model := range plan.Models {
+			switch model {
+			case neonBoss:
+				roles[i] = "Neon"
+			case heliumWorker:
+				roles[i] = "Helium"
+			default:
+				return nil, errors.New("bilinmeyen uzman modeli")
+			}
+		}
+	}
 	rows := make([]specialistRun, count)
 	dirs := make([]string, count)
 	results := make([]swarmResult, count)
@@ -183,6 +200,12 @@ func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string,
 		worker := *a
 		worker.cwd = dir
 		worker.specialty = roles[i]
+		if a.delegated() {
+			flow := *a.flow
+			flow.model = plan.Models[i]
+			worker.flow = &flow
+			worker.workerIndex = i + 1
+		}
 		if len(scopes) == count {
 			worker.allowedScope = scopes[i]
 		}
@@ -208,7 +231,7 @@ func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string,
 			scope = scopes[i]
 		}
 		r := &results[i]
-		r.err = a.collectWorker(dirs[i], plan.Base, scope, r)
+		r.err = a.collectWorker(dirs[i], workerBase, scope, r)
 		if a.flow != nil {
 			if e := a.saveWorker(plan, i, roles[i], r); e != nil {
 				r.err = errors.Join(r.err, e)

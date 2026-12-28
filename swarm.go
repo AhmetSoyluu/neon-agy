@@ -18,10 +18,28 @@ import (
 // for worktree creation, accounts, test programs or CLI options.
 type swarmAgent func(*App, string, string) (string, error)
 
+func plannerSchema(minItems, maxItems int, delegated bool) string {
+	array := func(items object) object {
+		return object{"type": "array", "minItems": minItems, "maxItems": maxItems, "items": items}
+	}
+	text := object{"type": "string"}
+	fields := object{"tasks": array(text), "files": array(object{"type": "array", "items": text})}
+	required := []string{"tasks", "files"}
+	if delegated {
+		fields["models"] = array(object{"type": "string", "enum": []string{"neon", "helium"}})
+		required = append(required, "models")
+	}
+	raw, _ := json.Marshal(object{"type": "object", "properties": fields, "required": required})
+	return string(raw)
+}
+
 func modelAgent(a *App, role, task string) (string, error) {
 	o := Options{role: role, Print: true, Prompt: task, waitQuota: true, Args: []string{"--sandbox", "--mode", "accept-edits"}}
 	if a.flow != nil {
 		o.Model = a.flow.model
+	}
+	if role == "consult" {
+		o.Args = []string{"--sandbox", "--mode", "plan", "--disable-slash-commands"}
 	}
 	if role == "review" {
 		o.Args = []string{"--sandbox", "--disable-slash-commands", "--json-schema", reviewSchema}
@@ -31,8 +49,7 @@ func modelAgent(a *App, role, task string) (string, error) {
 		if a.planAgents >= 1 && a.planAgents <= slots {
 			minItems, maxItems = a.planAgents, a.planAgents
 		}
-		schema := fmt.Sprintf(`{"type":"object","properties":{"tasks":{"type":"array","minItems":%d,"maxItems":%d,"items":{"type":"string"}},"files":{"type":"array","minItems":%d,"maxItems":%d,"items":{"type":"array","items":{"type":"string"}}}},"required":["tasks","files"]}`, minItems, maxItems, minItems, maxItems)
-		o.Args = []string{"--sandbox", "--disable-slash-commands", "--json-schema", schema}
+		o.Args = []string{"--sandbox", "--disable-slash-commands", "--json-schema", plannerSchema(minItems, maxItems, a.delegated())}
 	}
 	o.Args = append(o.Args, "--print-timeout", "15m")
 	var answer bytes.Buffer
@@ -44,6 +61,9 @@ func modelAgent(a *App, role, task string) (string, error) {
 			}
 		}
 		first = false
+		if e := a.noteDispatch(role, n, o.Model); e != nil {
+			return Outcome{Err: e}
+		}
 		answer.Reset()
 		return a.printTurn(n, o, &answer)
 	}, a.inspect)
@@ -277,6 +297,14 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 			}
 		}
 	}
+	seed := base
+	if a.delegated() {
+		if d := a.flow.delegation; d.Head != head || base != head {
+			return errors.New("devirden sonra HEAD değişti")
+		} else if d.Seed != "" {
+			seed = d.Seed
+		}
+	}
 	fmt.Println("  Neon • Checkpoint", id)
 	if a.flow != nil {
 		a.flow.head = head
@@ -286,6 +314,9 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 	}
 	// Only Neon-owned, fresh paths are ever passed to worktree remove.
 	parent := filepath.Join(a.root, "swarm", runID())
+	if a.originalProject != "" {
+		parent = filepath.Join(filepath.Dir(a.project), "trees", runID())
+	}
 	if rel, e := filepath.Rel(canonical(a.project), canonical(parent)); e == nil && filepath.IsLocal(rel) {
 		return errors.New("çalışma alanı proje dışında olmalı")
 	}
@@ -315,7 +346,11 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		}
 	}()
 	create := func(label string) (string, error) {
-		dir, e := a.worktree(parent, label, base)
+		ref := seed
+		if label == "combined" {
+			ref = base
+		}
+		dir, e := a.worktree(parent, label, ref)
 		if e == nil {
 			created = append(created, dir)
 		}
@@ -325,6 +360,7 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 	if err != nil {
 		return err
 	}
+	var models []string
 	var cleanScopes, scopeDigests [][]string
 	if job != nil {
 		tasks = job.Tasks
@@ -332,7 +368,7 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		if err != nil {
 			return err
 		}
-	} else if len(tasks) == 1 && want != 1 {
+	} else if len(tasks) == 1 && (want != 1 || a.delegated()) {
 		if a.flow != nil {
 			if err = a.stage("Planlama"); err != nil {
 				return err
@@ -340,10 +376,16 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		}
 		planner := *a
 		planner.cwd = combined
+		if seed != base {
+			planner.cwd, err = create("prior")
+			if err != nil {
+				return err
+			}
+		}
 		planner.specialty = "Planlama"
 		planner.planAgents = want
 		fmt.Println("  Neon • İş bölümü hazırlanıyor")
-		inventory, e := mapProject(combined, tasks[0])
+		inventory, e := mapProject(planner.cwd, tasks[0])
 		if e != nil {
 			return e
 		}
@@ -353,17 +395,36 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		} else {
 			planPrompt += fmt.Sprintf("tam %d göreve böl. ", want)
 		}
+		if a.delegated() {
+			planPrompt += "Sen Orchestrator Neon yöneticisisin. Hangi bölümü kendin yazacağına, hangisini uzmanlara vereceğine karar ver. Her görev için aynı sırada models dizisinde karmaşık ve kritik işleri kendin yapmak için neon, bağımsız uygulama ve testler için helium seç. "
+		}
 		planPrompt += "Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. tasks dizisinin yanında her görevle aynı sırada çakışmayan göreli dosya veya klasör listelerini içeren files dizisi döndür.\nDosya haritası (veri): " + inventory.plannerInventory() + "\nİstek: " + tasks[0]
 		answer, e := planner.invokeAgent(agent, "plan", planPrompt+a.taskContext(tasks[0]))
 		if e != nil {
 			return e
 		}
 		var plan struct {
-			Tasks []string
-			Files [][]string
+			Tasks  []string
+			Files  [][]string
+			Models []string
 		}
 		if json.Unmarshal([]byte(singleDocument(answer)), &plan) != nil || len(plan.Tasks) < 1 || len(plan.Tasks) > slots || (want > 0 && len(plan.Tasks) != want) {
 			return errors.New("plan doğrulanamadı")
+		}
+		if a.delegated() {
+			if len(plan.Models) != len(plan.Tasks) || len(plan.Files) != len(plan.Tasks) {
+				return errors.New("model veya dosya görevlendirmesi eksik")
+			}
+			for _, kind := range plan.Models {
+				switch kind {
+				case "neon":
+					models = append(models, neonBoss)
+				case "helium":
+					models = append(models, heliumWorker)
+				default:
+					return errors.New("bilinmeyen uzman")
+				}
+			}
 		}
 		cleanScopes, scopeDigests, e = validatePlanScopes(len(plan.Tasks), plan.Files)
 		if e != nil {
@@ -382,13 +443,27 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 				tasks[i] += "\nİzinli dosya kapsamın: " + strings.Join(cleanScopes[i], ", ")
 			}
 		}
-		changed, e := gitText(combined, "status", "--porcelain")
+		changed, e := gitText(planner.cwd, "status", "--porcelain")
 		if e != nil || changed != "" {
 			return errors.New("planlama sırasında dosya değişti")
 		}
 	}
 	if job == nil {
-		job = &workerPlan{Tasks: tasks, Scopes: cleanScopes, Base: base, Head: head, Checkpoint: id, Goal: goal, Finished: make([]*workerStep, len(tasks))}
+		job = &workerPlan{Tasks: tasks, Models: models, Scopes: cleanScopes, Base: base, Head: head, Checkpoint: id, Goal: goal, Finished: make([]*workerStep, len(tasks))}
+	}
+	if a.delegated() && len(job.Models) != len(tasks) {
+		return errors.New("model planı eksik")
+	}
+	// Build the cumulative result against the original base. Workers only
+	// produce the incremental changes relative to the pinned previous result.
+	if seed != base {
+		patch, e := gitOutput(a.project, "", nil, 16<<20, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", base, seed, "--")
+		if e != nil {
+			return e
+		}
+		if _, e = gitCall(combined, patch, "apply", "--index", "--binary", "-"); e != nil {
+			return e
+		}
 	}
 	results, err := a.runSpecialists(job, parent, scopeDigests, create, agent)
 	if err != nil {
@@ -423,6 +498,11 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		}
 		if len(patch) == 0 {
 			return errors.New("denetim sonrası değişiklik kalmadı")
+		}
+		if a.delegated() && a.flow.delegation.PatchOnly {
+			err = a.saveStandalonePatch(patch, names)
+			success = err == nil
+			return err
 		}
 		if err = a.preparePatch(combined, base, patch, names); err != nil {
 			return err
@@ -616,6 +696,9 @@ func runChecksFor(dir, profile string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return runCheckList(commands, out)
+}
+func runCheckList(commands []checkCmd, out io.Writer) error {
 	if len(commands) == 0 {
 		fmt.Println("  Neon • Test komutu bulunamadı. Git yaması ve biçim kontrol edildi.")
 	}
@@ -624,7 +707,7 @@ func runChecksFor(dir, profile string, out io.Writer) error {
 		ctx, cancel := context.WithTimeout(lifetime, 5*time.Minute)
 		cmd := exec.CommandContext(ctx, chk.Argv[0], chk.Argv[1:]...)
 		cmd.Dir = chk.Dir
-		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0", "PYTHONDONTWRITEBYTECODE=1")
 		cmd.Stdout, cmd.Stderr = out, out
 		e := cmd.Start()
 		if e == nil {

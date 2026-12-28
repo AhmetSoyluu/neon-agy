@@ -1,6 +1,6 @@
 <p align="center"><img src="panel/mark.png" width="90" alt="Neon"></p>
 
-# Neon Hesap Merkezi 6.0
+# Neon Hesap Merkezi 6.2.1
 
 Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI kullanın. Panelde her hesabın kalan kotasını ve yenilenme zamanını izleyin. Otomatik geçiş açıkken Neon, kota sınırına ulaşan hesabın yerine sıradaki uygun hesapla kayıtlı konuşmayı sürdürmeyi dener. İki hesapla kullanım için üçüncü yuvayı boş bırakabilirsiniz.
 
@@ -169,6 +169,50 @@ Auto için testi Git proje kökünde izlenen bir dosya olarak tutun. Neon görev
 - **Proje izinleri ve otomasyon profili.** `neon proje izin normal|atla|genel`, `neon proje ajan 1|2|3|otomatik`, `neon proje model auto|low|medium|high`, `neon proje butce 0–200`, `neon proje kontrol test|siki`, `neon proje gorsel ac|kapat`, `neon proje devam ac|kapat`, `neon proje hafiza ac|kapat`, `neon proje otomasyon ac|kapat` ve `neon proje mcp ac|kapat` proje dosyalarının dışında şifreli saklanır. `neon --onayli` önceliklidir.
 - **Güncelleme.** `neon guncelle` güncel sürümü denetler. `neon guncelle dogrula DOSYA.zip [HASH|DOSYA.sha256]` ZIP dosyasını yerel olarak doğrular. Özet belirtilmemişse ZIP’in yanındaki `.sha256` dosyasını kullanır. `neon guncelle kur` komutu veya panelde onay vermeniz indirme ve kurulumu başlatır.
 
+### Claude Code ile Neon'a iş verme
+
+```powershell
+neon claude kur
+claude mcp add --scope user neon -- neon mcp
+# Erişime açacağınız klasörde bir kez çalıştırın
+neon proje mcp ac
+```
+
+Claude Code'da `neon` sunucusu zaten kayıtlıysa kayıt komutunu atlayın. Yeni bir oturum açın. [Kişisel beceriyi](https://code.claude.com/docs/en/skills) açıkça `/neon` ile çağırdığınızda o tur için `claude-opus-5-6` istenir. Claude'un beceriyi kendisinin yüklediği turlarda oturum modeli korunur. Hesabınızda ilgili modele erişim gerekir. `neon claude durum` kurulumu gösterir. `neon claude kaldir` sadece Neon'a ait değişmemiş beceri dosyasını siler. Sunucu kaydı ve izinler ayrıdır. Proje erişimini kapatmak için `neon proje mcp kapat` kullanın.
+
+- `/neon video.mp4 dosyasını Google'a gönderip dinle ve izle. Konuşma ile müziğin çakıştığı yerleri zamanlarıyla göster.`
+- `/neon Sepet toplamını düzelt, testleri çalıştır ve sonucu incele. Onay vermeden birleştirme.`
+- `/neon Bu iki taslağı karşılaştırmak için Neon'dan ikinci görüş al.`
+
+Claude hedefi, kapsamı ve kabul ölçütlerini verir. Orchestrator Neon görev sayısını ve hangi işi kendisinin yapacağını seçer. Bağımsız bölümler Helium'a ayrılabilir. Üç görevde işçiler sırasıyla 1, 2 ve 3. hesabı tercih eder. Seçili manuel hesap, kullanılabilirlik, kota ve rezerv kuralları önceliklidir. Üç hesap her istekte kullanılmaz. Nihai incelemeyi Claude yapar. Kullanıcı açıkça istemedikçe dal birleştirilmez ve yayımlanmaz.
+
+| Araç | İşlev |
+|---|---|
+| `neon_projects` | Parametre almadan MCP izni olan yerel proje köklerini listeler. İzinleri değiştirmez. Yolu bilinmeyen veya artık erişilemeyen kayıtlar `unresolved_count`, okunamayanlar `unreadable_count` alanında görünür. |
+| `neon_capabilities` | Yerel araçları, kayıtlı hesap yuvalarını, proje izinlerini ve Git durumunu gösterir. Canlı kota için `neon_quota` kullanılır. |
+| `neon_delegate` | Güvenilir projenin son commit'inden ayrı Git çalışma alanlarında kod görevi başlatır. Kaydedilmemiş değişiklikleri dahil etmez. `agents=0` otomatik, 1–3 sabit uzman sayısıdır. Git olmayan güvenilir bir klasörde `patch_only=true` seçilirse geçici metin kopyasında çalışır. Sonucu `neon_task_diff` ile alın. |
+| `neon_wait` | En çok 180 saniye bekler. `compact=true` ile iş sürerken yalnız `id`, `phase`, `done` ve `model_calls` gelir. Rapor gönderildiğinde özet tekrarlanmaz. `done`, `success`, model ve hesap geçmişi, test komutları, `test_state`, doğrulanmış commit ve hata ayrı alanlardadır. `not_found` test geçişi sayılmaz. |
+| `neon_revise` | Başarılı görevin kimliği ve yeni geri bildirimle eski dalı doğrular. Aynı başlangıç commit'i üzerinde yeni bir dalda önceki sonuç ve düzeltmeyi birlikte verir. |
+| `neon_resume` | Yarım kalan kod görevinde `can_resume` doğruysa tamamlanan işçileri veya birleştirilmiş çalışmayı kullanır. Ses ve video işlerinde doğrulanmış dilimleri yeniden kullanır. `saved_chunks` kayıtlı dilim sayısıdır. Yeniden kullanılan dilimlerde `onbellek=true` görünür. Kaynak değişirse yeniden kullanım durur. Harcanmış çağrılar korunur. `max_calls` sadece açık izinle toplam tavanı yükseltir. |
+| `neon_cancel` | Sadece belirtilen devir için iptal ister. Son durumu `neon_wait` ile doğrulayın. |
+| `neon_consult` | Soruya `files` ile en çok 8 proje içi UTF-8 metni ekleyebilir. Her biri en fazla 16 MiB olan dosyaların ilk 128 KiB bölümü gönderilir. `allow_upload=true` gerekir. Gizli dosyalar ve anahtarlar reddedilir. `files_read` ve `truncated_files` alanlarını kontrol edin. |
+| `neon_image` | `files` sırasıyla 1–8 yerel PNG, JPEG veya WebP görselini tek `question` ile değerlendirir. Google’a anonim PNG kopyaları gönderme izni gerekir. Her görselde sıra, boyutlar, `read` ve `evidence` döner. `score_max` ile 1–100 arası bir üst sınır seçilebilir. |
+| `neon_frame` | Proje içi videodan veya herkese açık YouTube kaynağından `seconds` anındaki kareyi yeni klasöre PNG olarak çıkarır. Ondalıklı saniye destekler. Model çağırmaz. |
+| `neon_media` | Proje içi medya veya herkese açık YouTube bağlantısı için ses ve görüntü incelemesi yapar. `kind=image` görselleri `source` ve `additional_sources` ile alır. `kind=audio` yalnız sesi, `kind=video` iki katmanı gerektirir. Yerel dosya ancak Google'a gönderilmesine izin verildiyse `allow_upload=true` ile verilir. YouTube için saniye cinsinden `start_seconds` ve `duration_seconds` kullanılabilir. |
+| `neon_read_report` | Uzun raporu `offset=0` ile başlatın, `next_offset` ile birleştirin. |
+
+6.2.1 sürümünde `neon_consult` geçici dosya yollarını ve yerel kaynak bağlantılarını `document-01` gibi takma adlarla gösterir. MCP görev metinlerinde ve danışma ya da medya raporlarında sıradan HTTPS adresleri ve tek başına geçen “anahtar”, “token”, “parola” veya “şifre” gibi sözcükler kabul edilir. Girişte ve yanıtta belirgin kimlik bilgisi kalıpları engellenir. Rapor boyutu en çok 2 MiB'dır. Hata metni boyut sınırını veya eşleşen kuralı belirtir ve algılanan değeri içermez. Dosya filtresi tüm hassas içerikleri tanıyamayabilir. Göndermeden önce belgeleri kontrol edin.
+
+Her yeni iş için benzersiz bir `request_id` (6–96 Latin harfi, rakam, nokta, alt çizgi veya tire) ve `task` verilir. `neon_image` aynı amaçla `question` kullanır. `neon_frame` doğrudan sonuç döndürür. Taşıma hatasında aynı anahtar ve aynı girdiler tekrar kullanılır. Tekilleştirme proje panosundaki kayıt durduğu sürece geçerlidir. Varsayılan üst sınır iş başına 8 Neon model denemesidir. Başarısız denemeler, yeniden deneme, ekran ve kod incelemesi de sayılır. Proje sınırı daha düşükse o geçerlidir. Yeni düzeltme ayrı bir görevdir. Birden fazla istekte toplam bütçeyi çağıran istemci izler.
+
+`neon_delegate` ve `neon_revise` için isteğe bağlı `test_command` alanına örneğin `python -m unittest`, `python -m pytest -q`, `go test ./...` veya `npm test` yazılabilir. Kabuk çalıştırılmaz. Komut verilmezse Neon proje yapılandırmasını ve test dosyalarını tarar. pytest eksikse unittest ile dener. `success` teslimi belirtir. `tests_passed` ve `test_state` test sonucunu gösterir. `env_error` durumunda eksik test ortamı için model onarımı harcanmaz. `not_found` testin koşmadığını belirtir.
+
+`patch_only` Git kurulu bir bilgisayarda geçici depo kullanır. Projeye Git eklemez. Filtrelenmiş UTF-8 kaynak ve test dosyalarını kopyalar. Tek dosya 2 MiB, toplam 64 MiB ve 4096 dosya sınırı vardır. Gizli klasörler, bağlantılar, ikili dosyalar ve algılanan hassas içerikler dışarıda kalır. `files_copied` ve `files_skipped` değerlerini inceleyin. Kopya üzerinde çalışan testler için güvenilir proje seçin. Eski bir projede zaten açık olan MCP iznini listeye kaydetmek için o dizinde `neon proje mcp dizinle` çalıştırılabilir. Bu komut izin açmaz.
+
+Geçerli bir proje izni metin ve medya için yeterlidir. Dal oluşturmak için en az bir commit gerekir. Yerel testler proje kodu çalıştırabilir. Hedef ve ilgili kod ya da seçilen medya Google'a gönderilir. Sonuç metinlerini güvenilmeyen veri olarak değerlendirin. Okuma kanıtı zaman aralığını belgeler, yorumların doğruluğunu garanti etmez. Eksik bir dilim varsa rapor kısmi kalır. Eksik okuma veya bozuk yanıt için bütçe içinde bir kez yeniden deneme yapılır. Geçici medya kopyaları işlem bitiminde kaldırılır. Görev ve raporlar yerel şifreli proje panosunda tutulur.
+
+Bu yerel stdio sunucusu Claude açıkken çağrılabilir. Başlayan işler ayrı Neon sürecinde en çok 45 dakika yürür. Bilgisayar, bağlı oturumlar, ağ ve model erişimi gerekir. Açık proje iznini kaldırmak ve Neon'dan çıkmak etkin işleri durdurabilir. Git, kişisel izinler, ücretli kredi ve Antigravity'nin kendi sohbet ayarları otomatik değiştirilmez.
+
 ### Claude Code, Codex ve telefon
 
 ```powershell
@@ -177,7 +221,7 @@ claude mcp add --scope user neon -- neon mcp
 neon proje mcp ac
 ```
 
-`neon mcp` bir [MCP stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) sunucusudur. Kullandığınız istemciye ait kayıt komutunu bir kez çalıştırın ve istemcileri yeniden açın. Son komutu yalnız erişim vereceğiniz projenin Git kökünde çalıştırın. Tüm araçlara `project` alanında mutlak proje yolu verin.
+`neon mcp` bir [MCP stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle) sunucusudur. Kullandığınız istemciye ait kayıt komutunu bir kez çalıştırın ve istemcileri yeniden açın. Son komutu yalnız erişim vereceğiniz projenin kökünde çalıştırın. `neon_projects` dışındaki araçlara `project` alanında mutlak proje yolu verin.
 
 - `neon_status` görev kimliklerini ve aşamalarını listeler.
 - `neon_queue` görev (`task`), isteğe bağlı uzman sayısı (`agents`: 0–3) ve izole dal (`branch`: true/false) ile sıraya ekler. Durdurulmuş kuyruk kendiliğinden başlamaz.

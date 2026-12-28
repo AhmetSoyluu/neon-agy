@@ -20,6 +20,14 @@ func parseCallLimit(value string) (int, error) {
 }
 
 func budgetError(t *taskItem, b *board) error {
+	if t.Delegate != nil {
+		if e := t.Delegate.allowed(b); e != nil {
+			return e
+		}
+		if t.ModelCalls >= t.Delegate.Limit {
+			return fmt.Errorf("%w (%d/%d) • devir bütçesi", errCallLimit, t.ModelCalls, t.Delegate.Limit)
+		}
+	}
 	if b.CallLimit > 0 && t.ModelCalls >= b.CallLimit {
 		return fmt.Errorf("%w (%d/%d). Proje ayarında sınırı artırın ve neon kuyruk surdur %s ile devam edin", errCallLimit, t.ModelCalls, b.CallLimit, t.ID)
 	}

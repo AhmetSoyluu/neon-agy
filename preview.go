@@ -82,6 +82,9 @@ func (a *App) visualCheck(dir string) (string, error) {
 			if e := ai.reserveCall("visual"); e != nil {
 				return mediaReply{}, Outcome{Err: e}
 			}
+			if err := ai.noteDispatch("visual", n, req.Model); err != nil {
+				return mediaReply{}, Outcome{Err: err}
+			}
 			return ai.analyzeMedia(n, out, req)
 		})
 	})

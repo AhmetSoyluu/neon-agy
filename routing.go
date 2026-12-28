@@ -142,6 +142,11 @@ func (a *App) route(p *Pool, model string, h *hubState, prefs Preferences, own s
 				}
 			}
 		}
+		// A planned team prefers distinct accounts, subject to all normal
+		// eligibility, manual selection, cooldown and reserve checks.
+		if r.Next == 0 && a.workerIndex > 0 && a.workerIndex <= slots && eligible[a.workerIndex-1] && p.only == 0 {
+			best = a.workerIndex
+		}
 		if best == 0 {
 			break
 		}

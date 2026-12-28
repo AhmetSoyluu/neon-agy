@@ -23,9 +23,12 @@ import (
 const slots = 3
 
 type App struct {
-	nightMatch   func(taskItem) bool
-	nightGate    func() error
-	nightReserve func() error
+	originalProject string
+	delegateID      string
+	workerIndex     int
+	nightMatch      func(taskItem) bool
+	nightGate       func() error
+	nightReserve    func() error
 	// Only the terminal's own instance uses this extra cancellation
 	// source while no agy process has the keyboard.
 	probeCtx                   context.Context
@@ -88,7 +91,7 @@ func openEnvironment(allowMissingCLI bool) (*App, error) {
 
 func (a *App) load() error {
 	a.cfg = Config{Active: 1}
-	data, err := os.ReadFile(filepath.Join(a.root, "profiles.json"))
+	data, err := readStateFile(filepath.Join(a.root, "profiles.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -103,6 +106,20 @@ func (a *App) load() error {
 
 // Only retry publication of Neon-owned state. User files verified against a
 // prior snapshot must not be overwritten after another editor has held a lock.
+// A concurrent atomic replacement or virus scanner can briefly deny a
+// reader access on Windows. Never interpret this as an empty task or a
+// revoked grant. Retry only transient file sharing failures.
+func readStateFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	for _, delay := range []time.Duration{5, 10, 20, 40, 80, 120, 180, 240} {
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_LOCK_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			break
+		}
+		time.Sleep(delay * time.Millisecond)
+		data, err = os.ReadFile(path)
+	}
+	return data, err
+}
 func atomicWrite(path string, data []byte) error {
 	return writeTempAndRename(path, data, true)
 }
