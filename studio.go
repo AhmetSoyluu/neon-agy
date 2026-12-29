@@ -494,6 +494,9 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 			}
 			t.Finished = finishedAt
 			t.Error = sanitizeError(e)
+			if t.Phase == "değişiklik yok" && t.Delegate != nil && len(t.Delegate.AllowedPaths) > 0 {
+				t.Error = "allowed_paths kapsamında teslim edilebilir değişiklik üretilmedi. İstenen dosyaların izinli kapsamda olduğunu denetleyin."
+			}
 			if t.Delegate != nil && t.Delegate.PatchOnly {
 				t.StartHead, t.Checkpoint, t.Workspace, t.WorkerDir, t.Base = "", "", "", "", ""
 				t.WorkersPending = false

@@ -192,6 +192,10 @@ func captureViews(root, out string, cfg *pageFlow) (results []pageResult, captur
 			captureErr = errors.Join(captureErr, fmt.Errorf("geçici tarayıcı profili temizlenemedi: %w", err))
 		}
 	}()
+	// Check headless support before opening the actual page. In particular,
+	// some Edge installations exit successfully without creating a PNG.
+	// Never fall back after a project action could already have run.
+	exe = previewBrowser(exe, profile)
 	for _, v := range sizes {
 		row := pageResult{Name: v.name, Width: v.w, Height: v.h}
 		if err = s.capture(exe, profile, out, v); err != nil {
@@ -217,6 +221,39 @@ func (s *previewServer) capture(exe, profile, out string, v previewSize) error {
 	if s.config != nil {
 		budget = 2300 + len(s.config.Steps)*1150
 	}
+	if err := capturePNG(exe, profile, v, budget, "http://"+s.host+"/neon-"+v.name+".html"); err != nil {
+		return err
+	}
+	return publishCapture(filepath.Join(profile, v.name+".png"), filepath.Join(out, v.name+".png"), v)
+}
+
+func previewBrowser(exe, profile string) string {
+	if !strings.EqualFold(filepath.Base(exe), "msedge.exe") {
+		return exe
+	}
+	// Only consider a separate, machine-installed browser. An arbitrary
+	// program on PATH or under a project can never become the fallback.
+	for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
+		chrome := filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe")
+		if !unredirected(chrome) {
+			continue
+		}
+		if st, err := os.Stat(chrome); err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		sample := previewSize{"headless-check", 640, 480}
+		if err := capturePNG(exe, profile, sample, 500, "about:blank"); err != nil {
+			return exe
+		}
+		if _, err := os.Lstat(filepath.Join(profile, sample.name+".png")); errors.Is(err, os.ErrNotExist) {
+			return chrome
+		}
+		return exe
+	}
+	return exe
+}
+
+func capturePNG(exe, profile string, v previewSize, budget int, address string) error {
 	// Cold Edge startup alone can take over 30s on a loaded system.
 	// Keep one bounded process per screen. Never replay page actions
 	// in a second browser just because startup or shutdown was slow.
@@ -231,7 +268,7 @@ func (s *previewServer) capture(exe, profile, out string, v previewSize) error {
 		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
 		"--user-data-dir="+filepath.Join(profile, v.name), "--hide-scrollbars", "--force-device-scale-factor=1",
 		"--virtual-time-budget="+strconv.Itoa(budget), fmt.Sprintf("--window-size=%d,%d", v.w, v.h),
-		"--screenshot="+target, "http://"+s.host+"/neon-"+v.name+".html")
+		"--screenshot="+target, address)
 	hideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -248,7 +285,7 @@ func (s *previewServer) capture(exe, profile, out string, v previewSize) error {
 	if err != nil {
 		return err
 	}
-	return publishCapture(target, filepath.Join(out, v.name+".png"), v)
+	return nil
 }
 
 // TEMP can be on a different volume from LOCALAPPDATA. Decode the entire

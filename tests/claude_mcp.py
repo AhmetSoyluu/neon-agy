@@ -10,6 +10,7 @@ import subprocess
 import shutil
 import struct
 import zlib
+import zipfile
 import sys
 import wave
 import tempfile
@@ -44,8 +45,10 @@ class ClaudeMcp(unittest.TestCase):
         return result.stdout
 
     def rpc(self, *requests):
+        requests = [dict(msg, id=i) if "id" in msg else msg for i, msg in enumerate(requests)]
         payload = "".join(json.dumps(msg) + "\n" for msg in requests)
         replies = list(map(json.loads, self.cli("mcp", data=payload).splitlines()))
+        replies.sort(key=lambda reply: reply["id"])
         self.assertEqual([r["id"] for r in replies], [r["id"] for r in requests if "id" in r])
         self.assertTrue(all(r["jsonrpc"] == "2.0" for r in replies))
         return [r["result"] for r in replies]
@@ -140,6 +143,8 @@ class ClaudeMcp(unittest.TestCase):
         self.assertIn("model: claude-opus-5-6", body)
         self.assertNotIn("allowed-tools:", body)
         self.assertIn("neon_media", body)
+        self.assertIn("answer_status", body)
+        self.assertIn("date_verified", body)
         target.write_text("user edit", encoding="utf-8")
         for action in ("kur", "kaldir"):
             self.cli("claude", action, ok=False)
@@ -264,6 +269,124 @@ class ClaudeMcp(unittest.TestCase):
         self.assertEqual(result["model_calls"],5)
         self.assertNotIn("repair",result["calls_by_role"])
 
+    def test_schema_effort_and_followups(self):
+        self.start_offline()
+        schema=dict(type="object",required=["answer"],properties={"answer":dict(type="string")},additionalProperties=False)
+        args=dict(task="schema-check",effort="fast",output_schema=schema)
+        done=self.finish(self.invoke("neon_consult",request_id="schema-01",max_calls=2,**args))
+        self.assertTrue(done["success"],done)
+        self.assertTrue(done["schema_valid"])
+        self.assertEqual(json.loads(done["report"]),{"answer":"passed"})
+        self.assertEqual((done["model_calls"],done["model"]),(2,"gemini-4-neon-low"))
+        limited=self.finish(self.invoke("neon_consult",request_id="schema-02",max_calls=1,**args))
+        self.assertFalse(limited["success"])
+        self.assertEqual(limited["model_calls"],1)
+        self.assertNotIn("report",limited)
+        self.assertTrue(self.rpc(self.call("neon_consult",request_id="error-01",task="bad",output_schema={"$ref":"file:x"}))[0]["isError"])
+        follow=self.finish(self.invoke("neon_revise",request_id="schema-03",id=done["id"],task="draft01",effort="deep"))
+        self.assertTrue(follow["success"],follow)
+        self.assertEqual(follow["model"],"gemini-pro-orchestrator-neon")
+
+    def test_extract_document_pages(self):
+        self.start_offline()
+        def docx(name,second):
+            with zipfile.ZipFile(self.project/name,"w",zipfile.ZIP_DEFLATED) as z:
+                z.writestr("word/document.xml",'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First</w:t><w:br w:type="page"/><w:t>'+second+'</w:t></w:r></w:p></w:body></w:document>')
+        def pdf(name,second):
+            raw=b"%PDF-1.4\n";offsets=[]
+            records=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"]
+            for ix in (5,6):
+                records.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents {ix} 0 R >>")
+            for text in ("First",second):
+                stream=f"BT /F1 12 Tf 10 20 Td ({text}) Tj ET\n"
+                records.append(f"<< /Length {len(stream)} >>\nstream\n{stream}endstream")
+            records.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            for ix,record in enumerate(records,1):
+                offsets.append(len(raw))
+                raw+=f"{ix} 0 obj\n{record}\nendobj\n".encode()
+            xref=len(raw);raw+=b"xref\n0 8\n0000000000 65535 f \n"
+            for off in offsets:
+                raw+=f"{off:010d} 00000 n \n".encode()
+            raw+=f"trailer\n<< /Root 1 0 R /Size 8 >>\nstartxref\n{xref}\n%%EOF\n".encode()
+            (self.project/name).write_bytes(raw)
+        for ext,make in (("docx",docx),("pdf",pdf)):
+            name="notes."+ext
+            make(name,"Second paragraph")
+            args=dict(files=[name],allow_upload=True,task="page-probe")
+            job=self.finish(self.invoke("neon_consult",request_id="pages-"+ext,**args))
+            self.assertTrue(job["success"],job)
+            self.assertTrue(job["evidence"][0]["verified"],job)
+            self.assertEqual(job["evidence"][0]["page"],2)
+            check=self.finish(self.invoke("neon_explore",request_id="pages-x-"+ext,paths=[name],question="page-probe",allow_upload=True))
+            self.assertTrue(check["success"],check)
+            self.assertEqual(json.loads(check["report"])["evidence"][0]["page"],2)
+            make(name,"token=abc000")
+            self.assertTrue(self.rpc(self.call("neon_consult",request_id="bad-"+ext,**args))[0]["isError"])
+
+    def test_tracked_scope_stat_and_export(self):
+        self.start_offline()
+        f=self.project/"base.txt"
+        f.write_text("old")
+        self.git("add","base.txt")
+        self.git("commit","-qm","base")
+        f.write_text("staged")
+        self.git("add","base.txt")
+        f.write_text("latest")
+        (self.project/"private.txt").write_text("untracked")
+        def snapshot():
+            return (self.git("show-ref"),self.git("ls-files","-s"),self.git("diff"),self.git("diff","--cached"),
+                    (self.project/".git"/"index").read_bytes(),f.read_bytes())
+        before=snapshot()
+        args=dict(task="tracked-check",include_uncommitted=True,max_calls=5)
+        job=self.finish(self.invoke("neon_delegate",request_id="include-001",allowed_paths=["*.txt"],**args))
+        self.assertTrue(job["success"],job)
+        self.assertFalse(job["branch"])
+        self.assertEqual(snapshot(),before)
+        stats=self.invoke("neon_task_diff",id=job["id"],stat_only=True)
+        self.assertNotIn("patch",stats)
+        self.assertEqual(sum(f["added"] for f in stats["stats"]),3)
+        one=self.invoke("neon_task_diff",id=job["id"],file="alpha.txt")
+        self.assertIn("alpha.txt",one["patch"])
+        self.assertNotIn("beta.txt",one["patch"])
+        saved=self.invoke("neon_task_diff",id=job["id"],save=True)
+        p=Path(saved["path"])
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),saved["sha256"])
+        self.git("apply","--check",str(p))
+        bad=self.finish(self.invoke("neon_delegate",request_id="include-002",allowed_paths=["alpha.txt"],**args))
+        self.assertFalse(bad["success"],bad)
+        self.assertIn("allowed_paths",bad["error"])
+        self.assertEqual(snapshot(),before)
+
+    def test_async_review_and_wait(self):
+        self.start_offline()
+        f=self.project/"base.txt"
+        f.write_text("before")
+        self.git("add",".");self.git("commit","-qm","old")
+        f.write_text("after")
+        req=self.invoke("neon_review",request_id="review-01",base="HEAD",paths=["base.txt"])
+        other=self.invoke("neon_consult",request_id="second-01",task="draft01")
+        ids=[req["id"],other["id"]]
+        res=self.invoke("neon_wait",ids=ids,until="all",seconds=15,compact=True)
+        self.assertTrue(res["done"],res)
+        self.assertTrue(all(x["success"] for x in res["results"]),res)
+        self.assertTrue(json.loads(res["results"][0]["report"])["approved"])
+        self.assertTrue(self.invoke("neon_wait",ids=ids,until="any")["done"])
+        saved=self.invoke("neon_read_report",id=ids[1],save=True)
+        self.assertEqual(Path(saved["path"]).read_text(),"test response")
+        self.assertTrue(json.loads(self.cli("bekle",str(self.project),*ids))["done"])
+        patch=self.git("diff")+"\n"
+        self.project=Path(self.temp.name)/"no-repo"
+        self.project.mkdir()
+        self.cli("proje","mcp","ac")
+        (self.project/"compare.patch").write_text(patch)
+        for name,text in [("a","base"),("b","edit")]:
+            (self.project/name).mkdir()
+            (self.project/name/"file.txt").write_text(text)
+        for i,args in enumerate([dict(patch_file="compare.patch"),dict(before_dir="a",after_dir="b")]):
+            task=self.invoke("neon_review",allow_upload=True,request_id=f"review-1{i}",**args)
+            done=self.finish(task)
+            self.assertTrue(done["success"],done)
+
     def test_patch_only(self):
         self.start_offline()
         self.project=Path(self.temp.name)/"work files"
@@ -378,6 +501,19 @@ class ClaudeMcp(unittest.TestCase):
                                          request_id="native-image", allow_upload=True, max_calls=1))
         self.assertTrue(compared["success"], compared)
         self.assertEqual([r["evidence"] for r in json.loads(compared["report"])["images"]], ["red", "blue"])
+        rubric=dict(files=["left.png","right.png"], allow_upload=True, max_calls=1, criteria=["face","eyes"], pass_score=9.25, score_max=10, reference_index=1)
+        blind=self.finish(self.invoke("neon_image",question="grade",request_id="blind-1",**rubric))
+        self.assertTrue(blind["success"], blind)
+        res=json.loads(blind["report"])
+        self.assertFalse(res["passed"])
+        self.assertFalse(res["images"][0]["passed"])
+        self.assertEqual(res["images"][1]["criteria"][1]["status"],"not_visible")
+        self.assertNotIn("score",res["images"][1]["criteria"][1])
+        follow=self.finish(self.invoke("neon_revise",task="check again",request_id="blind-2",id=blind["id"],allow_upload=True,max_calls=1))
+        self.assertTrue(follow["success"],follow)
+        self.assertFalse(json.loads(follow["report"])["passed"])
+        missing=self.finish(self.invoke("neon_image",question="missing-row",request_id="blind-3",**rubric))
+        self.assertFalse(missing["success"],missing)
         args["additional_sources"], args["source"] = ["left.png"], "right.png"
         self.assertTrue(self.rpc(self.call("neon_media", **args))[0]["isError"])
         partial = self.finish(self.invoke("neon_media", **dict(args, task="partial-test", request_id="stills-02")))
@@ -392,6 +528,176 @@ class ClaudeMcp(unittest.TestCase):
         if not exe:
             self.skipTest("FFmpeg unavailable")
         return exe
+
+    def make_explore_tree(self):
+        self.start_offline()
+        box=self.project/"kabul"/"proje"/"mod05"
+        box.mkdir(parents=True)
+        for i in range(240):
+            (box/f"dosya_{i:03}.py").write_text(f"def demo_{i}():\n    return {i}\n")
+        (box/"dosya_137.py").write_text("# ...\n"*25+"def kargo_ucreti(ada):\n    return 92 if ada else 58\n")
+        (box/"unsafe.py").write_text("token=NO_UPLOAD_MARK")
+        (box/".env").write_text("NO_UPLOAD_MARK")
+        return dict(allow_upload=True,question="Teslimat bedeli hesabı hangi dosyada ve satırda? Adada farklı mı?",
+                    paths=["kabul/proje/mod05"],max_calls=3)
+
+    def test_explore_large_subtree(self):
+        args=self.make_explore_tree()
+        outside=self.project/"other"
+        outside.mkdir()
+        for i in range(16100):
+            (outside/f"{i}.py").touch()
+        narrow=self.finish(self.invoke("neon_explore",request_id="narrow-scope",**args))
+        self.assertTrue(narrow["success"],narrow.get("error"))
+        broad=self.finish(self.invoke("neon_explore",request_id="big-scope",**dict(args,paths=[])))
+        self.assertEqual(broad["model_calls"],0)
+        self.assertFalse(broad["success"])
+        self.assertFalse(broad.get("error"))
+        self.assertTrue(broad["needs_paths"])
+        self.assertEqual(broad["phase"],"tamamlandı")  # terminal status for history and cleanup
+        self.assertEqual(broad["answer_status"],"partial")
+        self.assertTrue(self.rpc(self.call("neon_revise",id=broad["id"],task="follow",request_id="retry-broad"))[0]["isError"])
+        self.assertEqual(broad.get("largest_folders",[None])[0],{"path":"other","entries":16100})
+        outside.rename(self.project/"backups")
+        again=self.finish(self.invoke("neon_explore",request_id="skip-backup",**dict(args,paths=[])))
+        self.assertTrue(again["success"],again.get("error"))
+
+    def test_explore_planning_and_evidence(self):
+        args=self.make_explore_tree()
+        job=self.finish(self.invoke("neon_explore",request_id="plan-tr",**args))
+        self.assertTrue(job["success"],job.get("error"))
+        self.assertEqual(job.get("answer_status"),"found")
+        self.assertEqual(job["model_calls"],2)
+        ev=json.loads(job["report"])["evidence"][0]
+        self.assertEqual((ev["file"],ev["line_start"],ev["verified"]),("kabul/proje/mod05/dosya_137.py",26,True))
+        self.assertEqual(job["files_read_count"],len(job["files_read"]))
+        self.assertEqual(job["files_total"],242)
+        probe=dict(args,question="blank-probe",max_calls=3)
+        partial=self.finish(self.invoke("neon_explore",request_id="plan-again",**probe))
+        self.assertEqual(partial["model_calls"],3)
+        self.assertEqual(partial.get("answer_status"),"partial")
+        self.assertGreater(partial["files_read_count"],8)
+        none=self.finish(self.invoke("neon_explore",request_id="none-single",**dict(probe,paths=["kabul/proje/mod05/dosya_003.py"])))
+        self.assertEqual(none.get("answer_status"),"not_found_in_scope")
+        self.assertEqual(none["model_calls"],1)
+
+    def test_explore_more_after_partial_proof(self):
+        args=dict(self.make_explore_tree(),question="two-facts")
+        job=self.finish(self.invoke("neon_explore",request_id="two-facts-1",**args))
+        self.assertTrue(job["success"],job.get("error"))
+        self.assertEqual(job["model_calls"],3)
+        self.assertEqual(job["search_rounds"],2)
+        report=json.loads(job["report"])
+        proofs=[(Path(ev["file"]).name,ev["line_start"]) for ev in report["evidence"] if ev["verified"]]
+        self.assertEqual(proofs,[("dosya_137.py",26),("dosya_203.py",1)])
+        self.assertIn("dosya_137.py",report["answer"])
+        self.assertIn("dosya_203.py",report["answer"])
+        self.assertNotIn("document-01",report["answer"])
+        short=self.finish(self.invoke("neon_explore",request_id="two-facts-2",**dict(args,max_calls=2)))
+        self.assertEqual(short["model_calls"],2)
+        self.assertEqual(short["answer_status"],"partial")
+        self.assertTrue(json.loads(short["report"])["evidence"][0]["verified"])
+
+    def test_explore_skips_and_save(self):
+        args=self.make_explore_tree()
+        job=self.finish(self.invoke("neon_explore",request_id="skip-save",**dict(args,max_calls=1)))
+        self.assertLessEqual(len(job.get("skipped_files",[])),10)
+        groups=job["skipped_by_reason"]
+        self.assertEqual(groups["secret"]["count"],1)
+        self.assertEqual(groups["protected"]["count"],1)
+        self.assertGreaterEqual(groups["not_selected"]["count"],232)
+        self.assertLessEqual(max(len(g["files"]) for g in groups.values()),10)
+        compact=self.invoke("neon_wait",id=job["id"],compact=True)
+        self.assertFalse(any(v in (None,"",[],{}) for v in compact.values()))
+        self.assertLess(len(json.dumps(compact,ensure_ascii=False).encode()),4000)
+        saved=self.invoke("neon_read_report",id=job["id"],save=True)
+        text=Path(saved["path"]).read_text(encoding="utf-8")
+        self.assertNotIn("NO_UPLOAD_MARK",text)
+        export=json.loads(text)
+        self.assertEqual(len(export["skipped_files"])+len(job["files_read"]),242)
+        self.assertEqual(export["skip_ranges"][0],dict(reason="secret",start=0,count=1))
+        self.assertTrue(export["skipped_files"][0].endswith("unsafe.py"))
+
+    def test_scoped_noop_explained(self):
+        self.start_offline()
+        job=self.finish(self.invoke("neon_delegate",request_id="noop-01",task="stay-in-scope",allowed_paths=["src/**"],max_calls=5))
+        self.assertFalse(job["success"])
+        self.assertIn("allowed_paths",job.get("error",""))
+        self.assertFalse(job.get("branch"))
+
+    def test_explore_and_follow_up(self):
+        self.start_offline()
+        self.project = Path(self.temp.name)/"no git"
+        self.project.mkdir()
+        self.cli("proje","mcp","ac")
+        for i in range(210):
+            (self.project/f"dummy{i}.go").write_text("package example")
+        target = self.project/"zz.go"
+        target.write_text("package example\nfunc PricingDelta() {}\n")
+        (self.project/"danger.go").write_text("token=abc000")
+        args=dict(question="PricingDelta",request_id="explore-1")
+        self.assertTrue(self.rpc(self.call("neon_explore", **args))[0]["isError"])
+        job=self.finish(self.invoke("neon_explore",allow_upload=True,**args))
+        self.assertTrue(job["success"], job)
+        self.assertIn("danger.go",job["skipped_files"])
+        ev=json.loads(job["report"])["evidence"][0]
+        self.assertEqual((ev["verified"],ev["file"],ev["line_start"]),(True,"zz.go",2))
+        follow=dict(id=job["id"],task="Explain it",request_id="follow-1")
+        self.assertTrue(self.rpc(self.call("neon_revise",**follow))[0]["isError"])
+        next_job=self.finish(self.invoke("neon_revise",allow_upload=True,**follow))
+        self.assertTrue(next_job["success"],next_job)
+        target.write_text("changed")
+        follow["request_id"]="follow-2"
+        stale=self.finish(self.invoke("neon_revise",allow_upload=True,**follow))
+        self.assertFalse(stale["success"])
+        self.assertEqual(stale["model_calls"],0)
+        self.assertIn("değişti",stale["error"])
+
+    def test_compare_and_slice(self):
+        exe=self.local_ffmpeg()
+        self.start_offline()
+        (Path(self.temp.name)/"missing-read").touch()
+        for i in (1,2):
+            subprocess.run([exe,"-v","error","-f","lavfi","-i",f"sine=frequency={300*i}:duration=5","-ar","16000",f"{i}.wav"],env=self.env,cwd=self.project,timeout=20,check=True)
+        req=dict(task="compare",kind="audio",start_seconds=0.325,duration_seconds=3.25,allow_upload=True,max_calls=3)
+        for a,b in [(1,2),(2,1)]:
+            job=self.finish(self.invoke("neon_media",request_id=f"slice-0{a}",source=f"{a}.wav",additional_sources=[f"{b}.wav"],**req))
+            self.assertTrue(job["success"], job)
+            self.assertEqual(job["model_calls"],1)
+            rows=json.loads(job["report"])["sources"]
+            self.assertEqual([x["index"] for x in rows],[1,2])
+            for row in rows:
+                proof=row["report"]["dilimler"][0]["kanit"]
+                self.assertEqual((proof["kaynak_baslangic_ms"],proof["kaynak_bitis_ms"]),(325,3575))
+                self.assertTrue(row["read"] and proof["ses"])
+
+        full=self.finish(self.invoke("neon_media",request_id="full-joint-1",source="1.wav",additional_sources=["2.wav"],task="compare",kind="audio",allow_upload=True,max_calls=1))
+        self.assertTrue(full["success"], full)
+        self.assertEqual(full["model_calls"],1)
+        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in json.loads(full["report"])["sources"]],[5000,5000])
+
+        follow=self.finish(self.invoke("neon_revise",task="check again",request_id="audio-again",id=full["id"],allow_upload=True,max_calls=1))
+        self.assertTrue(follow["success"],follow)
+        self.assertEqual(len(json.loads(follow["report"])["sources"]),2)
+        missing=self.finish(self.invoke("neon_media",request_id="joint-gap",source="1.wav",additional_sources=["2.wav"],task="partial-proof",kind="audio",allow_upload=True,max_calls=1))
+        self.assertFalse(missing["success"], missing)
+        self.assertIn("kaynak 2",missing["error"])
+        for i in (3,4):
+            subprocess.run([exe,"-v","error","-f","lavfi","-i",f"sine=frequency={200*i}:duration={i}","-ar","16000",f"{i}.wav"],env=self.env,cwd=self.project,timeout=20,check=True)
+        four=self.finish(self.invoke("neon_media",request_id="full-joint-4",source="1.wav",additional_sources=["2.wav","3.wav","4.wav"],task="compare",kind="audio",allow_upload=True,max_calls=1))
+        self.assertTrue(four["success"], four)
+        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in json.loads(four["report"])["sources"]],[5000,5000,3000,4000])
+
+    def test_research_source_proof(self):
+        self.start_offline()
+        good=self.finish(self.invoke("neon_research",question="offline-example",request_id="web-read",max_calls=1))
+        self.assertTrue(good["success"],good)
+        self.assertEqual(json.loads(good["report"])["claims"][0]["date"],"2026-12-28")
+        bad=self.finish(self.invoke("neon_research",question="missing-page",request_id="web-unopened",max_calls=1))
+        self.assertFalse(bad["success"],bad)
+        unresolved=json.loads(bad["report"])
+        self.assertEqual(unresolved["claims"],[])
+        self.assertTrue(unresolved["rejected"][0]["reason"])
 
     def test_media_resume(self):
         exe = self.local_ffmpeg()
@@ -455,6 +761,48 @@ class ClaudeMcp(unittest.TestCase):
         chunks = json.loads(done["report"])["dilimler"]
         self.assertEqual([r["onbellek"] for r in chunks], [True, False])
         self.assertTrue(all(r["kanit"]["ses"] and not r["kanit"]["goruntu"] for r in chunks))
+
+    def test_scene_colour_transition(self):
+        exe=self.local_ffmpeg()
+        self.cli("proje","mcp","ac")
+        for name,colors,expected in [("rgb",["red","green","blue"],[4,8]),("solid",["red"]*3,[])]:
+            args=[exe,"-v","error"]
+            for color in colors:
+                args+=["-f","lavfi","-i",f"color={color}:s=320x180:r=10:d=4"]
+            subprocess.run(args+["-filter_complex","[0:v][1:v][2:v]concat=n=3:v=1:a=0",name+".mp4"],cwd=self.project,env=self.env,check=True,timeout=25)
+            scan=self.invoke("neon_frame",source=name+".mp4",detect_scenes=True)
+            self.assertEqual(scan["scenes"],expected)
+            self.assertEqual(scan["model_calls"],0)
+        for v in [-1,0,1.2]:
+            self.assertTrue(self.rpc(self.call("neon_frame",source="rgb.mp4",detect_scenes=True,scene_threshold=v))[0]["isError"])
+
+    def test_contact_sheet_and_cleanup(self):
+        exe=self.local_ffmpeg()
+        self.cli("proje","mcp","ac")
+        subprocess.run([exe,"-v","error","-f","lavfi","-i","color=black:s=320x180:r=10:d=1",
+                        "-f","lavfi","-i","color=white:s=320x180:r=10:d=1","-filter_complex",
+                        "[0:v][1:v]concat=n=2:v=1:a=0","cut.mp4"],cwd=self.project,env=self.env,check=True,timeout=25)
+        scan=self.invoke("neon_frame",source="cut.mp4",detect_scenes=True)
+        self.assertIn(1.0,scan["scenes"])
+        report=self.invoke("neon_frame",source="cut.mp4",seconds_list=[1.25,0.25,0.26],contact_sheet=True,output_dir="stills")
+        self.assertEqual([v["seconds"] for v in report["frames"]],[1.25,0.25,0.26])
+        sheet=Path(report["contact_sheet"])
+        self.assertTrue(sheet.is_file())
+        extra=sheet.with_name("personal.png");extra.write_bytes(b"keep")
+        preview=self.invoke("neon_frame",cleanup="preview")
+        self.assertEqual(len(preview["files"]),4)
+        self.assertTrue(self.rpc(self.call("neon_frame",cleanup="delete",cleanup_id="wrong"))[0]["isError"])
+        changed=Path(report["frames"][0]["path"]);changed.write_bytes(b"changed")
+        replaced=Path(report["frames"][1]["path"])
+        copy=sheet.with_name("replacement.png")
+        copy.write_bytes(replaced.read_bytes())
+        copy.replace(replaced)
+        removed=self.invoke("neon_frame",cleanup="delete",cleanup_id=preview["cleanup_id"])
+        self.assertTrue(replaced.exists())
+        self.assertEqual((len(removed["files"]),removed["skipped"]),(2,2))
+        self.assertTrue(changed.exists() and extra.exists() and not sheet.exists())
+        for a in [dict(output_dir="../outside",seconds=1),dict(seconds_list=[0.01]*25)]:
+            self.assertTrue(self.rpc(self.call("neon_frame",source="cut.mp4",**a))[0]["isError"])
 
     def test_frame(self):
         exe = self.local_ffmpeg()

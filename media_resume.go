@@ -34,6 +34,7 @@ func (d *delegation) prepareResume(dir string) error {
 // A record is flushed before the reader starts the next slice. The JSON
 // report may be pretty printed, so only consume lines with our exact marker.
 type mediaStream struct {
+	index           int
 	app             *App
 	id              string
 	pending, report bytes.Buffer
@@ -105,10 +106,21 @@ func (s *mediaStream) save(data []byte) error {
 		if e := d.allowed(b); e != nil {
 			return e
 		}
-		if d.MediaProgress == nil {
-			d.MediaProgress = &mediaProgress{Key: ev.Key, Parts: map[string]json.RawMessage{}}
-		}
 		progress := d.MediaProgress
+		if s.index > 0 {
+			if d.OtherProgress == nil {
+				d.OtherProgress = map[int]*mediaProgress{}
+			}
+			progress = d.OtherProgress[s.index]
+		}
+		if progress == nil {
+			progress = &mediaProgress{Key: ev.Key, Parts: map[string]json.RawMessage{}}
+			if s.index > 0 {
+				d.OtherProgress[s.index] = progress
+			} else {
+				d.MediaProgress = progress
+			}
+		}
 		key := strconv.Itoa(ev.No)
 		if progress.Key != ev.Key || progress.Parts == nil || len(progress.Parts) >= t.ModelCalls || len(progress.Parts[key]) != 0 {
 			return invalid

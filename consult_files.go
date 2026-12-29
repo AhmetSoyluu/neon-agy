@@ -23,7 +23,7 @@ type consultInput struct {
 	Truncated    bool
 }
 
-var textTypes = regexp.MustCompile("(?i)^[.](txt|md|mdx|csv|tsv|log|rst|go|rs|py|js|ts|jsx|tsx|c|h|cpp|cs|java|rb|php|swift|kt|sql|html|css|xml|json|toml|ya?ml|srt|vtt|tex|dart|lua|gd|shader)$")
+var textTypes = regexp.MustCompile("(?i)^[.](pdf|docx|txt|md|mdx|csv|tsv|log|rst|go|rs|py|js|ts|jsx|tsx|c|h|cpp|cs|java|rb|php|swift|kt|sql|html|css|xml|json|toml|ya?ml|srt|vtt|tex|dart|lua|gd|shader)$")
 var keyName = regexp.MustCompile("(?i)(^|[._-])(keys?|env|p12|ppk|jks|keystore|kdbx|id_dsa|id_ecdsa)([._-]|$)")
 
 func protectedName(path string) bool {
@@ -77,20 +77,9 @@ func loadConsultFiles(root string, names []string, previous []consultInput, dir 
 			return nil, fmt.Errorf("%s birden fazla kez seçildi", label)
 		}
 		seen[strings.ToLower(rel)] = true
-		f, e := os.Open(path)
+		data, e := readDocument(path)
 		if e != nil {
-			return nil, fmt.Errorf("%s açılamadı", label)
-		}
-		data, e := io.ReadAll(io.LimitReader(f, (16<<20)+1))
-		f.Close()
-		if e != nil {
-			return nil, fmt.Errorf("%s okunamadı", label)
-		}
-		if len(data) > 16<<20 {
-			return nil, fmt.Errorf("%s 16 MiB sınırını aşıyor [document_size]", label)
-		}
-		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-			return nil, fmt.Errorf("%s geçerli bir UTF-8 metni olmalı", label)
+			return nil, fmt.Errorf("%s: %w", label, e)
 		}
 		if e = checkMCPContent(label, string(data)); e != nil {
 			return nil, e
@@ -173,12 +162,22 @@ func (a *App) consultDocuments(t *taskItem, dir string) (string, error) {
 	if len(clipped) > 0 {
 		p += " Truncated to the first 128 KiB: " + strings.Join(clipped, ", ") + ". Do not claim complete coverage."
 	}
-	req := mediaRequest{Model: neonBoss, Prompt: p + "\nQuestion: " + t.Task, Seconds: 600}
+	return a.readDocuments(t, dir, paths, names, p+"\nQuestion: "+t.Task)
+}
+func (a *App) readDocuments(t *taskItem, dir string, paths, names []string, prompt string) (string, error) {
+	role := "consult"
+	if t.Delegate.Mode == "explore" {
+		role = "explore"
+		if names == nil {
+			role = "explore_plan"
+		}
+	}
+	req := mediaRequest{Model: a.flow.model, Prompt: prompt, Seconds: 600}
 	reply, e := a.mediaPool(req.Model, a.inspect, func(n int) (mediaReply, Outcome) {
-		if e := a.reserveCall("consult"); e != nil {
+		if e := a.reserveCall(role); e != nil {
 			return mediaReply{}, Outcome{Err: e}
 		}
-		if e := a.noteDispatch("consult", n, req.Model); e != nil {
+		if e := a.noteDispatch(role, n, req.Model); e != nil {
 			return mediaReply{}, Outcome{Err: e}
 		}
 		return a.analyzeFiles(n, dir, req, paths)
@@ -186,8 +185,37 @@ func (a *App) consultDocuments(t *taskItem, dir string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if e = a.update(t.ID, "", func(current *taskItem) { current.Delegate.FilesRead = names }); e != nil {
-		return "", e
+	if names != nil {
+		if e = a.update(t.ID, "", func(current *taskItem) { current.Delegate.FilesRead = names }); e != nil {
+			return "", e
+		}
 	}
 	return anonymousCitations(reply.Response, dir), nil
+}
+
+func readDocument(path string) ([]byte, error) {
+	label := "belge"
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, fmt.Errorf("%s açılamadı", label)
+	}
+	data, e := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	f.Close()
+	if e != nil {
+		return nil, fmt.Errorf("%s okunamadı", label)
+	}
+	if len(data) > 16<<20 {
+		return nil, fmt.Errorf("%s 16 MiB sınırını aşıyor [document_size]", label)
+	}
+	if paged(path) {
+		data, e = pageText(path, data)
+		if e != nil {
+			return nil, e
+		}
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return nil, fmt.Errorf("%s geçerli bir UTF-8 metni olmalı", label)
+	}
+
+	return data, nil
 }

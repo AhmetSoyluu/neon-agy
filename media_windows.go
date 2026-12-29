@@ -197,11 +197,13 @@ func publishClaudeSkill(config, exe, action, name string, body []byte) error {
 	}
 	exists := err == nil
 	if exists && !bytes.Equal(old, body) {
-		// Only replace the exact shipped /neon 6.1 template. Personal edits
+		// Only replace exact shipped /neon templates. Personal edits
 		// remain protected even if the user changed a single line.
 		prior := fmt.Sprintf("%x", sha256.Sum256(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n"))))
 		switch {
-		case name == "neon" && action == "kur" && prior == "a7f99878263580b8cbc7f9f81d2223a1f797bfb0801421aae82fcff109f91994":
+		case name == "neon" && action == "kur" && (prior == "a7f99878263580b8cbc7f9f81d2223a1f797bfb0801421aae82fcff109f91994" ||
+			prior == "25ff42ffa30a89506221d13aff55e4964a59143f0117fdd38d5f735b8915c443" ||
+			prior == "35c58d3547af43add61e74dd23f27d0c445b666abf9e2933a14358d82108bcfb"):
 			if err := updateLegacySkill(dir, target, old, body); err != nil {
 				return err
 			}

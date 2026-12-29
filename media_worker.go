@@ -28,7 +28,8 @@ type mediaRequest struct {
 }
 
 type mediaReply struct {
-	Model     string `json:"Model,omitempty"`
+	ByFile    map[int][]readWindow `json:"-"`
+	Model     string               `json:"Model,omitempty"`
 	Slot      int
 	Read      bool
 	Windows   []readWindow
@@ -333,6 +334,12 @@ func (r *mediaReply) observeFiles(e turnEvent, files []string, seen []bool) erro
 		r.Read = !slices.Contains(seen, false)
 		if info.Parameters.VideoOptions != nil {
 			r.Windows = append(r.Windows, *info.Parameters.VideoOptions)
+			if len(files) > 1 {
+				if r.ByFile == nil {
+					r.ByFile = map[int][]readWindow{}
+				}
+				r.ByFile[matched] = append(r.ByFile[matched], *info.Parameters.VideoOptions)
+			}
 		}
 	}
 	return nil
@@ -342,35 +349,39 @@ func (a *App) analyzeMedia(slot int, dir string, req mediaRequest) (mediaReply, 
 	return a.analyzeFiles(slot, dir, req, []string{filepath.Join(dir, filepath.Base(req.File))})
 }
 func (a *App) analyzeFiles(slot int, dir string, req mediaRequest, files []string) (mediaReply, Outcome) {
+	var reply mediaReply
+	seen := make([]bool, len(files))
+	result := a.observedTurn(slot, dir, req, func(e turnEvent) error { return reply.observeFiles(e, files, seen) })
+	return reply, result
+}
+func (a *App) observedTurn(slot int, dir string, req mediaRequest, observe func(turnEvent) error) Outcome {
 	ctx, cancel := context.WithTimeout(lifetime, time.Duration(req.Seconds+15)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cli, "--no-server", "--settings", "{\"useG1Credits\":false}",
-		"--model", req.Model, "--mode", "plan", "--sandbox", "--print-timeout", fmt.Sprintf("%ds", req.Seconds),
+		"--model", req.Model, "--mode", "plan", "--sandbox", "--disable-slash-commands", "--print-timeout", fmt.Sprintf("%ds", req.Seconds),
 		"--output-format", "stream-json", "-p", req.Prompt)
 	cmd.Env = a.env(slot)
 	cmd.Dir = dir
 	hideConsole(cmd)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return mediaReply{}, Outcome{Err: err}
+		return Outcome{Err: err}
 	}
 	if err = cmd.Start(); err != nil {
-		return mediaReply{}, Outcome{Err: err}
+		return Outcome{Err: err}
 	}
 	defer trackWorker(ctx, cmd)()
-	var reply mediaReply
-	seen := make([]bool, len(files))
-	result := scanTurn(pipe, io.Discard, io.Discard, func(e turnEvent) error { return reply.observeFiles(e, files, seen) })
+	result := scanTurn(pipe, io.Discard, io.Discard, observe)
 	if result.Err != nil {
 		cancel()
 		_ = pipe.Close()
 	}
 	wait := cmd.Wait()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return mediaReply{}, Outcome{Err: errors.New("medya okuma süresi aşıldı")}
+		return Outcome{Err: errors.New("medya okuma süresi aşıldı")}
 	}
 	if result.Err != nil {
-		return mediaReply{}, result
+		return result
 	}
-	return reply, a.classifyResult(slot, req.Model, result, wait)
+	return a.classifyResult(slot, req.Model, result, wait)
 }

@@ -12,25 +12,88 @@ import (
 // Named alternatives let us report a rule without quoting any matched text.
 var secretContent = regexp.MustCompile(
 	`(?i)(?P<pem_block>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)` +
-		`|(?P<provider_key>\b(?:sk-|gh[pousr]_|github_pat_|AIza|glpat-|xox[baprs]-)[a-z0-9_-]{16,})` +
+		`|(?P<provider_key>\b(?-i:sk-|gh[pousr]_|github_pat_|AIza|glpat-|xox[baprs]-)[a-z0-9_-]{16,})` +
 		`|(?P<bearer>\bbearer[ \t]+[a-z0-9._~+/=-]{8,})` +
 		`|(?P<url_credentials>[a-z][a-z0-9+.-]*://[^\s/:@?#]+:[^\s/@?#]+@)` +
 		`|(?P<jwt>\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})` +
-		`|(?P<credential_assignment>(?:(?:^|[^\pL\pN])(?:api[ _-]?key|password|passwd|parola|ş[iİı]fre|anahtar|(?:client[ _-]?)?secret|(?:(?:access|auth|refresh|id)[ _-]?)?token|(?:private|access|secret)[ _-]?key)|[?&]key)["']?\s*[:=]\s*["']?[^\s"',;}\]]+)`)
+		`|(?P<credential_assignment>(?:(?:^|[^\pL\pN])(?P<credential_name>api[ _-]?key|password|passwd|parola|ş[iİı]fre|anahtar|(?:client[ _-]?)?secret|(?:(?:access|auth|refresh|id)[ _-]?)?token|(?:private|access|secret)[ _-]?key)|[?&]key)["']?\s*[:=]\s*["']?[^\s"',;}\]]+)`)
 
 // Embedded JSON (media findings, image evidence and checkpoint responses)
-// may escape quotes and query separators in credential assignments.
-var contentEscapes = strings.NewReplacer(`\"`, `"`, `\u0026`, "&", `\u003d`, "=", `\u003a`, ":", `\/`, "/")
+// may escape quotes, line breaks, arrows and query separators. Without the
+// line breaks, "\nparola=" would look like one longer word and pass.
+var contentEscapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\r`, "\r", `\t`, "\t", `\u003e`, ">", `\u003c`, "<", `\"`, `"`, `\u0026`, "&", `\u003d`, "=", `\u003a`, ":", `\/`, "/")
+
+// "anahtar" (also a physical or map key) and "token" (also a lexer unit) are
+// ordinary identifiers in source code. Skip only those two names, and only
+// when the syntax proves that the value is an expression: a declaration, a
+// spaced member assignment or a comparison whose right side is a digit-free
+// identifier, an unquoted call or a function. Every other credential name,
+// bare values, quoted values and URL parameters stay blocked.
+const codeName = `[\pL_$][\pL_$.]*`
+const codeCall = `\([^"'\x60\r\n()]*\)`
+const codeArrow = `=>[ \t]*[^ \t\r\n"'\x60]`
+
+var codeDeclared = regexp.MustCompile(`(?:^|[^\pL\pN_$.])(?:const|let|var)[ \t]+$`)
+var codeMember = regexp.MustCompile(`[\pL\pN_$)\]]\.$`)
+var codeCompared = regexp.MustCompile(`^[ \t]*={2,3}[ \t]*` + codeName + `[ \t]*[;)&|?]`)
+var codeAssigned = regexp.MustCompile(`^[ \t]+=[ \t]+(?:` + codeName + `[ \t]*(?:;|\x60|` + codeArrow + `|` + codeCall + `)|` + codeCall + `[ \t]*` + codeArrow + `)`)
+var codeShortDeclared = regexp.MustCompile(`^[ \t]*:=[ \t]*` + codeName + `[ \t]*` + codeCall)
+
+// Dictionary entries for the everyday word: two sentences in a list, or a
+// sentence followed by a method. A lone quoted text can be a passphrase.
+const plainText = `(?:'\pL+(?: [\pL.,?!’-]+)+'|"\pL+(?:['’]\pL+)?(?: [\pL.,?!’'-]+)+")`
+
+var plainKeyText = regexp.MustCompile(`^[ \t]*:[ \t]*(?:\[[ \t]*` + plainText + `,[ \t]*` + plainText + `|\{[ \t]*[\pL_]+[ \t]*:[ \t]*` + plainText + `,[ \t]*[\pL_]+\([\pL_, \t]*\)[ \t]*\{)`)
+
+func codeAssignment(text string, start, end int) bool {
+	name := strings.ToLower(text[start:end])
+	if name != "anahtar" && name != "token" {
+		return false
+	}
+	before := text[max(0, start-160):start]
+	if n := strings.LastIndexAny(before, "\r\n"); n >= 0 {
+		before = before[n+1:]
+	}
+	after := text[end:min(len(text), end+400)]
+	if codeCompared.MatchString(after) || codeShortDeclared.MatchString(after) {
+		return true
+	}
+	if codeAssigned.MatchString(after) && (codeDeclared.MatchString(before) || name == "anahtar" && codeMember.MatchString(before)) {
+		return true
+	}
+	return name == "anahtar" && plainKeyText.MatchString(after)
+}
 
 func credentialRule(text string) string {
-	if strings.Contains(text, `\`) {
-		text = contentEscapes.Replace(text)
-	}
-	hit := secretContent.FindStringSubmatchIndex(text)
-	for i := 2; i < len(hit); i += 2 {
-		if hit[i] >= 0 {
-			return secretContent.SubexpNames()[i/2]
+	// A report can hold JSON that is itself inside a JSON response.
+	for range 4 {
+		plain := text
+		if strings.Contains(text, `\`) {
+			plain = contentEscapes.Replace(text)
 		}
+		if plain == text {
+			break
+		}
+		text = plain
+	}
+	names := secretContent.SubexpNames()
+	assigned := 2 * secretContent.SubexpIndex("credential_name")
+	for from := 0; from < len(text); {
+		hit := secretContent.FindStringSubmatchIndex(text[from:])
+		if hit == nil {
+			return ""
+		}
+		if hit[assigned] >= 0 && codeAssignment(text, from+hit[assigned], from+hit[assigned+1]) {
+			// Resume right after the name so its value is examined too.
+			from += hit[assigned+1]
+			continue
+		}
+		for i := 2; i < len(hit); i += 2 {
+			if hit[i] >= 0 {
+				return names[i/2]
+			}
+		}
+		return ""
 	}
 	return ""
 }

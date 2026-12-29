@@ -535,6 +535,9 @@ func (a *App) patchFile(id string) string {
 	return filepath.Join(a.root, "transactions", projectHash(a.boardProject()), id+".bin")
 }
 func (a *App) preparePatch(dir, base string, patch []byte, names []string) error {
+	if e := a.checkAllowedFiles(names); e != nil {
+		return e
+	}
 	head, e := gitText(a.project, "rev-parse", "HEAD")
 	if e != nil {
 		return e

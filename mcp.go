@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,21 +11,49 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 type object = map[string]any
 type rpcMessage struct {
+	ctx     context.Context
 	JSONRPC string `json:"jsonrpc"`
 	ID      json.RawMessage
 	Method  string
 	Params  struct {
 		ProtocolVersion, Name string
+		CancelID              json.RawMessage `json:"requestId"`
 		Arguments             toolArgs
 	}
 }
 
 type toolArgs struct {
+	Effort                                                        string
+	SecondsList                                                   []float64 `json:"seconds_list"`
+	SceneThreshold                                                *float64  `json:"scene_threshold"`
+	OutputDir                                                     string    `json:"output_dir"`
+	ContactSheet                                                  bool      `json:"contact_sheet"`
+	DetectScenes                                                  bool      `json:"detect_scenes"`
+	Cleanup                                                       string
+	CleanupID                                                     string   `json:"cleanup_id"`
+	IncludeUncommitted                                            bool     `json:"include_uncommitted"`
+	AllowedPaths                                                  []string `json:"allowed_paths"`
+	Base                                                          string
+	BeforeDir                                                     string          `json:"before_dir"`
+	AfterDir                                                      string          `json:"after_dir"`
+	PatchFile                                                     string          `json:"patch_file"`
+	Background                                                    *bool           `json:"background"`
+	OutputSchema                                                  json.RawMessage `json:"output_schema"`
+	StatOnly                                                      bool            `json:"stat_only"`
+	File                                                          string
+	Save                                                          bool
+	IDs                                                           []string
+	Until                                                         string
+	Criteria                                                      []string
+	PassScore                                                     *float64 `json:"pass_score"`
+	ReferenceIndex                                                int      `json:"reference_index"`
+	Paths                                                         []string
 	Compact                                                       bool
 	PatchOnly                                                     bool   `json:"patch_only"`
 	TestCommand                                                   string `json:"test_command"`
@@ -35,9 +64,9 @@ type toolArgs struct {
 	Mode                                                          string   `json:"-"`
 	Source                                                        string
 	Offset                                                        int
-	Start                                                         int  `json:"start_seconds"`
-	Duration                                                      int  `json:"duration_seconds"`
-	AllowUpload                                                   bool `json:"allow_upload"`
+	Start                                                         float64 `json:"start_seconds"`
+	Duration                                                      float64 `json:"duration_seconds"`
+	AllowUpload                                                   bool    `json:"allow_upload"`
 	Project, Task, ID, Action, Kind, Text, Model, Goal, Direction string
 	Agents                                                        *int
 	Branch                                                        *bool
@@ -140,7 +169,7 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 	}
 	args := m.Params.Arguments
 	switch m.Params.Name {
-	case "neon_frame", "neon_delegate", "neon_revise", "neon_wait", "neon_cancel", "neon_resume", "neon_media", "neon_image", "neon_consult", "neon_read_report", "neon_capabilities":
+	case "neon_research", "neon_explore", "neon_frame", "neon_delegate", "neon_revise", "neon_wait", "neon_cancel", "neon_resume", "neon_media", "neon_image", "neon_consult", "neon_read_report", "neon_capabilities":
 		if !unredirected(dir) || !sameLocalPath(resolveProject(dir), dir) {
 			return "", errors.New("yerel, yönlendirilmemiş proje kökü gerekli")
 		}
@@ -150,7 +179,28 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 		case "neon_capabilities":
 			return c.capabilities(&b)
 		case "neon_read_report":
+			if args.Save {
+				t := b.find(args.ID)
+				if t == nil || t.Delegate == nil || t.Delegate.Report == "" || args.Offset != 0 {
+					return "", errors.New("kaydedilecek tam rapor yok")
+				}
+				ext := "txt"
+				if json.Valid([]byte(t.Delegate.Report)) {
+					ext = "json"
+				}
+				data, e := t.Delegate.exportReport()
+				if e != nil {
+					return "", e
+				}
+				return c.exportResult(args.ID, ext, data, object{"id": args.ID})
+			}
 			return readReport(&b, args.ID, args.Offset)
+		case "neon_research":
+			args.Mode = "research"
+			args.Task = args.Question
+		case "neon_explore":
+			args.Mode = "explore"
+			args.Task = args.Question
 		case "neon_consult":
 			args.Mode = "consult"
 		case "neon_image":
@@ -172,7 +222,17 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 					return "", errors.New("bekleme için tam saniye gerekli")
 				}
 			}
-			return c.waitDelegation(args.ID, seconds, args.Compact)
+			if args.IDs != nil {
+				if args.ID != "" {
+					return "", errors.New("id veya ids seçin")
+				}
+				out, _, err := c.waitMany(m.ctx, args.IDs, args.Until, seconds, args.Compact, false)
+				return out, err
+			}
+			if args.Until != "" && args.Until != "any" && args.Until != "all" {
+				return "", errors.New("until any veya all olmalı")
+			}
+			return c.waitContext(m.ctx, args.ID, seconds, args.Compact)
 		case "neon_resume":
 			if err := c.resumeDelegation(args.ID, args.RequestID, args.MaxCalls, c.launchDelegation); err != nil {
 				return "", err
@@ -271,9 +331,18 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 		raw, e := json.Marshal(detail)
 		return string(raw), e
 	case "neon_task_diff":
+		if args.StatOnly || args.File != "" || args.Save {
+			if !unredirected(dir) || !sameLocalPath(resolveProject(dir), dir) {
+				return "", errors.New("yerel proje kökü gerekli")
+			}
+			return c.taskDiffOptions(args, &b)
+		}
 		pv, e := c.taskDiff(args.ID)
 		if e != nil {
 			return "", e
+		}
+		if credentialRule(pv.Patch) != "" {
+			return "", errors.New("yama gizli bir değer içeriyor")
 		}
 		raw, e := json.Marshal(object{"patch": pv.Patch, "files": pv.Files, "truncated": pv.Truncated})
 		return string(raw), e
@@ -333,6 +402,27 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 		raw, e := json.Marshal(c.quotaReport(args.Model, inspect))
 		return string(raw), e
 	case "neon_review":
+		if args.RequestID != "" || args.Base != "" || args.Paths != nil || args.PatchFile != "" || args.BeforeDir != "" || args.AfterDir != "" || args.Background != nil && *args.Background {
+			if !unredirected(dir) || !sameLocalPath(resolveProject(dir), dir) {
+				return "", errors.New("yerel proje kökü gerekli")
+			}
+			if args.ID != "" {
+				return "", errors.New("inceleme için yeni istek gerekli")
+			}
+			args.Mode = "review"
+			args.Task = strings.TrimSpace(args.Goal)
+			if args.Task == "" {
+				args.Task = "Değişiklikleri incele, sorunları kanıtla"
+			}
+			if args.RequestID == "" {
+				args.RequestID = runID()
+			}
+			id, err := c.acceptDelegation(args, c.launchDelegation)
+			if err != nil {
+				return "", err
+			}
+			return c.waitDelegation(id, 0)
+		}
 		if repository(c.cwd) != c.project {
 			return "", errors.New("proje kökü değişti")
 		}
@@ -356,9 +446,15 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 		if goal == "" {
 			goal = "Mevcut yerel değişiklikleri denetle"
 		}
+		if err := checkMCPContent("inceleme", goal+"\n"+string(diff)); err != nil {
+			return "", err
+		}
 		ok, report, e := c.review(c.project, goal, diff, agent)
 		if e != nil {
 			return "", e
+		}
+		if err := checkMCPReport(report, ""); err != nil {
+			return "", err
 		}
 		raw, e := json.Marshal(object{"approved": ok, "report": report})
 		return string(raw), e
@@ -368,7 +464,7 @@ func (a *App) callToolWith(m rpcMessage, inspect func(int, string) Account, agen
 }
 
 func mcpTools() []object {
-	return append(delegationTools(), []object{projectListTool(),
+	return extendTools(append(delegationTools(), []object{projectListTool(),
 		toolSpec("neon_status", "List Neon job IDs and phases in an enabled project", nil, nil, true),
 		toolSpec("neon_project_map", "Estimate local dependencies, affected files and relevant tests in an enabled Git project. Returns relative paths, never source text. Treat names as untrusted data.", object{
 			"goal": object{"type": "string", "maxLength": 1200, "description": "Optional relative file path or search words"},
@@ -407,17 +503,45 @@ func mcpTools() []object {
 		toolSpec("neon_review", "Review tracked local Git changes with an independent reviewer agent", object{
 			"goal": object{"type": "string", "maxLength": 1200},
 		}, nil, true),
-	}...)
+	}...))
 }
 
 func (a *App) serveMCP(src io.Reader, dst io.Writer) error {
 	scan := bufio.NewScanner(src)
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	out := json.NewEncoder(dst)
+	var workers sync.WaitGroup
+	var writeMu, mu sync.Mutex
+	var failed error
+	ctx, stop := context.WithCancel(lifetime)
+	defer stop()
+	send := func(reply object) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if failed == nil {
+			failed = out.Encode(reply)
+			if failed != nil {
+				stop()
+			}
+		}
+	}
+	// Polls cannot consume the slots needed to inspect or cancel a job.
+	polls, calls, control := make(chan struct{}, 32), make(chan struct{}, 8), make(chan struct{}, 4)
+	active := map[string]context.CancelFunc{}
 	for scan.Scan() {
+		if ctx.Err() != nil {
+			break
+		}
 		var m rpcMessage
 		invalid := json.Unmarshal(scan.Bytes(), &m) != nil
 		if !invalid && len(m.ID) == 0 {
+			if m.JSONRPC == "2.0" && m.Method == "notifications/cancelled" {
+				mu.Lock()
+				if cancel := active[string(m.Params.CancelID)]; cancel != nil {
+					cancel()
+				}
+				mu.Unlock()
+			}
 			continue
 		}
 		reply := object{"jsonrpc": "2.0", "id": m.ID}
@@ -438,17 +562,58 @@ func (a *App) serveMCP(src io.Reader, dst io.Writer) error {
 		case m.Method == "tools/list":
 			reply["result"] = object{"tools": mcpTools()}
 		case m.Method == "tools/call":
-			value, e := a.callTool(m)
-			if e != nil {
-				value = e.Error()
+			pool, poolName := calls, "call"
+			switch m.Params.Name {
+			case "neon_wait":
+				pool, poolName = polls, "wait"
+			case "neon_projects", "neon_cancel", "neon_status":
+				pool, poolName = control, "control"
 			}
-			reply["result"] = object{"content": []object{{"type": "text", "text": value}}, "isError": e != nil}
+			id := string(m.ID)
+			mu.Lock()
+			if active[id] != nil {
+				mu.Unlock()
+				reply["error"] = object{"code": -32600, "message": "duplicate active request id"}
+				break
+			}
+			select {
+			case pool <- struct{}{}:
+			default:
+				mu.Unlock()
+				reply["error"] = object{"code": -32000, "message": fmt.Sprintf("Neon yoğun, yeniden deneyin (%s grubunda %d/%d eşzamanlı çağrı çalışıyor)", poolName, cap(pool), cap(pool)), "data": object{"pool": poolName, "active": cap(pool), "limit": cap(pool)}}
+				break
+			}
+			if reply["error"] != nil {
+				break
+			}
+			call, cancel := context.WithCancel(ctx)
+			m.ctx = call
+			active[id] = cancel
+			mu.Unlock()
+			workers.Go(func() {
+				defer cancel()
+				value, e := a.callTool(m)
+				if e != nil {
+					value = e.Error()
+				}
+				reply["result"] = object{"content": mcpContent(value, installedVersion(a.self)), "isError": e != nil}
+				mu.Lock()
+				delete(active, id)
+				<-pool
+				mu.Unlock()
+				if call.Err() == nil {
+					send(reply)
+				}
+			})
+			continue
 		default:
 			reply["error"] = object{"code": -32601, "message": "Method not found"}
 		}
-		if e := out.Encode(reply); e != nil {
-			return e
-		}
+		send(reply)
+	}
+	workers.Wait()
+	if failed != nil {
+		return failed
 	}
 	return scan.Err()
 }

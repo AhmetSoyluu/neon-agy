@@ -92,6 +92,9 @@ func (a *App) collectWorker(dir, base string, scope []string, r *swarmResult) er
 	if err != nil {
 		return err
 	}
+	if e := a.checkAllowedFiles(r.paths); e != nil {
+		return e
+	}
 	if len(r.patch) > 16<<20 {
 		return errors.New("uzman yaması 16 MB sınırını aşıyor")
 	}
@@ -210,6 +213,9 @@ func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string,
 			worker.allowedScope = scopes[i]
 		}
 		task := plan.Tasks[i] + a.taskContext(plan.Tasks[i])
+		if a.delegated() && len(a.flow.delegation.AllowedPaths) > 0 {
+			task += "\nOnly change files matching these allowed project paths: " + strings.Join(a.flow.delegation.AllowedPaths, ", ")
+		}
 		if a.flow != nil {
 			task = "Uzmanlık: " + roles[i] + ". " + task
 		}

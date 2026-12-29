@@ -15,6 +15,9 @@ var desktopStart func()
 
 func main() {
 	args := os.Args[1:]
+	if desktopStart == nil && len(args) == 1 && args[0] == "_pdf_text" {
+		os.Exit(pdfTextWorker())
+	}
 	fromPanel := len(args) > 0 && args[0] == "_project"
 	if fromPanel {
 		args = args[1:]
@@ -107,7 +110,7 @@ func worksOffline(args []string) bool {
 		return len(args) == 1
 	case "grup":
 		return len(args) < 2 || args[1] != "ac"
-	case "github", "kota", "disk", "guncelle", "temizle":
+	case "bekle", "github", "kota", "disk", "guncelle", "temizle":
 		return true
 	case "oturumlar", "yedekler", "rapor", "gorsel", "akis", "akış", "harita":
 		return true
@@ -164,6 +167,9 @@ func dispatch(args []string) error {
 			fmt.Println(msg)
 		}
 		return e
+	}
+	if command == "bekle" {
+		return a.waitCommand(args[1:])
 	}
 	if command == "mcp" {
 		return a.mcp(args[1:])
@@ -335,6 +341,7 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
+  neon bekle PROJE KİMLİK...  İşler bitince kısa JSON döndür
   neon gece --bitis 09:00 [--butce 24] [--kuru] [--surdur | "Görev"]
   neon gece rapor             Son gece çalışmasının şifreli proje raporu
   neon don [--ac|--gorevler]   Bekleyen konuşmaları veya yarım işleri seçerek sürdür

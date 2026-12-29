@@ -23,7 +23,20 @@ func (a *App) boardProject() string {
 // source and tests only. Never initialize, stage or apply in the user's folder.
 func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) error) error {
 	source := a.project
-	if repository(source) != "" || !unredirected(source) {
+	var tracked map[string]bool
+	if a.flow.delegation.IncludeUncommitted {
+		if !unredirected(source) || !sameLocalPath(repository(source), source) {
+			return errors.New("Git kökü gerekli")
+		}
+		raw, e := gitOutput(source, "", nil, 8<<20, "ls-files", "--cached", "-z", "--")
+		if e != nil {
+			return e
+		}
+		tracked = map[string]bool{}
+		for _, name := range strings.Split(string(raw), "\x00") {
+			tracked[name] = true
+		}
+	} else if repository(source) != "" || !unredirected(source) {
 		return errors.New("yalnız Git dışı yerel klasörde patch_only kullanın")
 	}
 	root, e := os.MkdirTemp("", "Neon-Patch-")
@@ -74,6 +87,10 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 			}
 			return nil
 		}
+		if tracked != nil && !tracked[filepath.ToSlash(rel)] {
+			skipped++
+			return nil
+		}
 		if !item.Type().IsRegular() || !mapAllowed(filepath.ToSlash(rel)) || protectedName(rel) || !unredirected(path) {
 			skipped++
 			return nil
@@ -87,7 +104,7 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 		if e != nil {
 			return e
 		}
-		if len(data) > 2<<20 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || secretContent.Match(data) {
+		if len(data) > 2<<20 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || credentialRule(string(data)) != "" {
 			skipped++
 			return nil
 		}
@@ -126,6 +143,9 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 }
 
 func (a *App) saveStandalonePatch(patch []byte, files []string) error {
+	if e := a.checkAllowedFiles(files); e != nil {
+		return e
+	}
 	if bytes.Contains(patch, []byte("\nGIT binary patch")) || !utf8.Valid(patch) {
 		return errors.New("patch_only yalnız metin yaması döndürür")
 	}

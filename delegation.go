@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"golang.org/x/sys/windows"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,7 +28,18 @@ var requestKey = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{5,95}$")
 // Each request is stored on the encrypted project board. The CLI worker only
 // receives an opaque job ID, never the task, a shell command or an account token.
 type delegation struct {
-	MediaProgress                        *mediaProgress `json:",omitempty"`
+	Effort                               string                 `json:",omitempty"`
+	Evidence                             []evidence             `json:",omitempty"`
+	IncludeUncommitted                   bool                   `json:",omitempty"`
+	AllowedPaths                         []string               `json:",omitempty"`
+	Schema                               string                 `json:",omitempty"`
+	History                              string                 `json:",omitempty"`
+	ContextTruncated                     bool                   `json:",omitempty"`
+	Records                              []recordInput          `json:",omitempty"`
+	OtherProgress                        map[int]*mediaProgress `json:",omitempty"`
+	Paths, SkippedFiles                  []string
+	Coverage                             *exploreCoverage `json:",omitempty"`
+	MediaProgress                        *mediaProgress   `json:",omitempty"`
 	PatchOnly                            bool
 	Copied, Skipped                      int
 	FilesRead, Truncated                 []string
@@ -36,7 +48,7 @@ type delegation struct {
 	Resuming                             bool
 	ResumeKeys                           []string
 	Mode, Source, Kind, Report           string
-	Start, Duration                      int
+	Start, Duration                      float64
 	Key, Fingerprint, Head, Parent, Seed string
 	Limit                                int
 	Requested                            int64
@@ -155,6 +167,7 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 		}
 	}
 	var head, source string
+	var records []recordInput
 	var truncated []string
 	if req.Mode != "consult" && len(req.Files) > 0 {
 		return "", errors.New("belge listesi için neon_consult kullanın")
@@ -163,50 +176,96 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 	if !unredirected(a.project) || !sameLocalPath(resolveProject(a.project), a.project) {
 		return "", errors.New("proje kökü gerekli")
 	}
-	if req.PatchOnly && (req.Mode != "" || req.ID != "" || repository(a.project) != "") {
-		return "", errors.New("patch_only yalnızca Git dışı klasörde yeni kod işi içindir")
-	}
-	switch req.Mode {
-	case "media":
-		source, err = mediaInput(a.project, req)
-		if err != nil {
+	if req.AllowedPaths != nil {
+		if req.Mode != "" || len(req.AllowedPaths) == 0 {
+			return "", errors.New("kod için en az bir hedef gerekli")
+		}
+		if _, err = compilePaths(req.AllowedPaths); err != nil {
 			return "", err
 		}
-	case "consult":
-		if len(req.Files) > 0 {
+	}
+	if req.IncludeUncommitted {
+		if req.Mode != "" || req.ID != "" || !sameLocalPath(repository(a.project), a.project) {
+			return "", errors.New("include_uncommitted için yeni bir Git görevi gerekli")
+		}
+		req.PatchOnly = true
+	} else if req.PatchOnly && (req.Mode != "" || req.ID != "" || repository(a.project) != "") {
+		return "", errors.New("patch_only yalnızca Git dışı klasörde yeni kod işi içindir")
+	}
+	parent, history, err := a.followup(req)
+	if err != nil {
+		return "", err
+	}
+	if parent != nil {
+		req.Mode = parent.Mode
+		source = parent.Source
+	} else {
+		switch req.Mode {
+		case "research":
+			if strings.Contains(task, "://") || strings.Contains(task, `\`) || strings.Contains(task, "localhost") {
+				return "", errors.New("araştırma için URL veya yol yerine genel arama sorusu verin")
+			}
+		case "review":
+			diff, e := a.reviewRequest(req)
+			if e != nil {
+				return "", e
+			}
+			source = string(diff)
+		case "explore":
 			if !req.AllowUpload {
-				return "", errors.New("belgelerin Google’a gönderilmesi için allow_upload izni gerekiyor")
+				return "", errors.New("inceleme için allow_upload gerekli")
 			}
-			rows, e := loadConsultFiles(a.project, req.Files, nil, "")
-			if e != nil {
-				return "", e
+			if _, err = compilePaths(req.Paths); err != nil {
+				return "", err
 			}
-			raw, e := json.Marshal(rows)
-			if e != nil {
-				return "", e
-			}
-			source = string(raw)
-			for _, r := range rows {
-				if r.Truncated {
-					truncated = append(truncated, r.Name)
+		case "media":
+			if req.Kind == "image" {
+				source, err = mediaInput(a.project, req)
+			} else {
+				records, err = recordInputs(a.project, req)
+				if err == nil {
+					source = records[0].Source
 				}
 			}
+			if err != nil {
+				return "", err
+			}
+		case "consult":
+			if len(req.Files) > 0 {
+				if !req.AllowUpload {
+					return "", errors.New("belgelerin Google’a gönderilmesi için allow_upload izni gerekiyor")
+				}
+				rows, e := loadConsultFiles(a.project, req.Files, nil, "")
+				if e != nil {
+					return "", e
+				}
+				raw, e := json.Marshal(rows)
+				if e != nil {
+					return "", e
+				}
+				source = string(raw)
+				for _, r := range rows {
+					if r.Truncated {
+						truncated = append(truncated, r.Name)
+					}
+				}
+			}
+		case "":
+			if req.PatchOnly {
+				break
+			}
+			if !sameLocalPath(a.project, repository(a.project)) {
+				return "", errors.New("yerel Git kökü gerekli")
+			}
+			head, err = gitText(a.project, "rev-parse", "--verify", "HEAD")
+			if err != nil {
+				return "", errors.New("en az bir Git commit'i gerekli")
+			}
+		default:
+			return "", errors.New("geçersiz iş türü")
 		}
-	case "":
-		if req.PatchOnly {
-			break
-		}
-		if !sameLocalPath(a.project, repository(a.project)) {
-			return "", errors.New("yerel Git kökü gerekli")
-		}
-		head, err = gitText(a.project, "rev-parse", "--verify", "HEAD")
-		if err != nil {
-			return "", errors.New("en az bir Git commit'i gerekli")
-		}
-	default:
-		return "", errors.New("geçersiz iş türü")
 	}
-	if req.Mode != "" && (agents != 0 || req.ID != "") {
+	if req.Mode != "" && (agents != 0 || (req.ID != "" && parent == nil)) {
 		return "", errors.New("bu görev yalnızca danışma veya medya için")
 	}
 	// Concurrent retries can share the same receiver. Reading profiles for
@@ -218,7 +277,40 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 	if profiles.cfg.IDs == [slots]string{} {
 		return "", errors.New("önce hesap bağlayın")
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%d\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d", req.ID, agents, limit, task, req.Mode, source, req.Kind, req.Start, req.Duration))))
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%d\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", req.ID, agents, limit, task, req.Mode, source, req.Kind, secondsText(req.Start), secondsText(req.Duration)))))
+	if req.Effort == "" && parent != nil {
+		req.Effort = parent.Effort
+	}
+	if req.Effort != "" {
+		if (req.Mode != "media" && req.Mode != "consult" && req.Mode != "explore") || (req.Effort != "fast" && req.Effort != "deep") {
+			return "", errors.New("effort için fast veya deep seçin")
+		}
+		hash += ":" + req.Effort
+	}
+	if len(req.OutputSchema) > 0 {
+		if req.Mode != "consult" && req.Mode != "explore" {
+			return "", errors.New("output_schema yalnız danışma ve inceleme içindir")
+		}
+		if _, e := parseSchema(string(req.OutputSchema)); e != nil {
+			return "", e
+		}
+		hash = documentDigest(append([]byte(hash), req.OutputSchema...))
+	}
+	if len(records) > 1 {
+		data, _ := json.Marshal(records)
+		hash = documentDigest(append([]byte(hash), data...))
+	}
+	if len(req.Paths) > 0 {
+		data, _ := json.Marshal(req.Paths)
+		hash = documentDigest(append([]byte(hash), data...))
+	}
+	if req.IncludeUncommitted {
+		hash += ":tracked"
+	}
+	if req.AllowedPaths != nil {
+		v, _ := json.Marshal(req.AllowedPaths)
+		hash = documentDigest(append([]byte(hash), v...))
+	}
 	if req.PatchOnly {
 		hash += ":copy"
 	}
@@ -246,8 +338,14 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 			return errors.New("otomasyon kapalı veya kuyruk duraklatıldı")
 		}
 		now := time.Now().UnixMilli()
-		job := &delegation{PatchOnly: req.PatchOnly, Truncated: truncated, TestCommand: req.TestCommand, Mode: req.Mode, Source: source, Kind: req.Kind, Start: req.Start, Duration: req.Duration, Key: req.RequestID, Fingerprint: hash, Head: head, Limit: limit, Parent: req.ID, Requested: now}
-		if req.ID != "" {
+		job := &delegation{Effort: req.Effort, IncludeUncommitted: req.IncludeUncommitted, AllowedPaths: req.AllowedPaths, Schema: string(req.OutputSchema), Records: records, Paths: req.Paths, PatchOnly: req.PatchOnly, Truncated: truncated, TestCommand: req.TestCommand, Mode: req.Mode, Source: source, Kind: req.Kind, Start: req.Start, Duration: req.Duration, Key: req.RequestID, Fingerprint: hash, Head: head, Limit: limit, Parent: req.ID, Requested: now}
+		if parent != nil {
+			prior := b.find(req.ID)
+			if prior == nil || prior.Delegate == nil || prior.Phase != "tamamlandı" || prior.Delegate.Fingerprint != parent.Fingerprint {
+				return errors.New("önceki iş değişti")
+			}
+			job.inherit(parent, history)
+		} else if req.ID != "" {
 			prior := b.find(req.ID)
 			if prior == nil || prior.Delegate == nil || prior.Owner != "" || prior.Phase != "tamamlandı" || prior.BranchDeleted || !prior.BranchOnly || prior.StartHead != head {
 				return errors.New("aynı HEAD üzerinde tamamlanmış bir Neon görevi gerekli")
@@ -257,6 +355,12 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 				return e
 			}
 			job.Seed = commit
+			if len(prior.Delegate.AllowedPaths) > 0 {
+				if req.AllowedPaths != nil && !slices.Equal(prior.Delegate.AllowedPaths, req.AllowedPaths) {
+					return errors.New("önceki izinli dosya kapsamı değiştirilemez")
+				}
+				job.AllowedPaths = prior.Delegate.AllowedPaths
+			}
 			if job.TestCommand == "" {
 				job.TestCommand = prior.Delegate.TestCommand
 			}
@@ -470,6 +574,9 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	d := t.Delegate
 	res["request_id"] = d.Key
 	res["parent_id"] = d.Parent
+	if d.History != "" {
+		res["context_truncated"] = d.ContextTruncated
+	}
 	res["start_head"] = d.Head
 	res["call_limit"] = effectiveBudget(t, b)
 	res["done"] = delegationFinished(t)
@@ -478,7 +585,11 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	if d.segmentedMedia() {
 		res["saved_chunks"] = 0
 		if d.MediaProgress != nil {
-			res["saved_chunks"] = len(d.MediaProgress.Parts)
+			n := len(d.MediaProgress.Parts)
+			for _, p := range d.OtherProgress {
+				n += len(p.Parts)
+			}
+			res["saved_chunks"] = n
 		}
 	}
 	if d.Resuming {
@@ -486,6 +597,12 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	}
 	res["success"] = t.Phase == "tamamlandı" && t.Branch != "" && !t.BranchDeleted
 	res["kind"] = "code"
+	if d.IncludeUncommitted {
+		res["include_uncommitted"] = true
+	}
+	if len(d.AllowedPaths) > 0 {
+		res["allowed_paths"] = d.AllowedPaths
+	}
 	if d.PatchOnly {
 		res["patch_only"] = true
 		res["files_copied"], res["files_skipped"] = d.Copied, d.Skipped
@@ -494,12 +611,21 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	}
 	if d.Mode != "" {
 		res["kind"] = d.Mode
-		if d.Mode == "consult" && d.Source != "" {
+		if len(d.Evidence) > 0 {
+			res["evidence"] = d.Evidence
+		}
+		if d.Mode == "explore" {
+			d.coverageFields(res, false)
+		}
+		if d.Mode == "explore" || d.Mode == "consult" && d.Source != "" {
 			res["files_read"] = append([]string{}, d.FilesRead...)
 			res["truncated_files"] = append([]string{}, d.Truncated...)
 		}
 		res["success"] = t.Phase == "tamamlandı" && d.Report != ""
 		if d.Report != "" {
+			if d.Schema != "" {
+				res["schema_valid"] = t.Phase == "tamamlandı"
+			}
 			res["report_chars"] = len([]rune(d.Report))
 			if len(d.Report) <= 10000 {
 				res["report"] = d.Report
@@ -510,6 +636,12 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	}
 	res["cancel_requested"] = d.Cancel
 	res["dispatches"] = d.Attempts
+	if d.Effort != "" {
+		res["effort"] = d.Effort
+	}
+	if len(d.Attempts) > 0 && d.Mode != "" {
+		res["model"] = d.Attempts[len(d.Attempts)-1].Model
+	}
 	res["checks"] = d.Checks
 	res["test_state"] = d.TestState
 	if d.Mode == "" {
@@ -535,6 +667,12 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	res["specialists"] = rows
 }
 func (a *App) waitDelegation(id string, seconds int, compact ...bool) (string, error) {
+	return a.waitContext(lifetime, id, seconds, compact...)
+}
+func (a *App) waitContext(ctx context.Context, id string, seconds int, compact ...bool) (string, error) {
+	if ctx == nil {
+		ctx = lifetime
+	}
 	if !checkpointID.MatchString(id) || seconds < 0 || seconds > 180 {
 		return "", errors.New("geçerli kimlik ve 0–180 saniye gerekli")
 	}
@@ -560,8 +698,22 @@ func (a *App) waitDelegation(id string, seconds int, compact ...bool) (string, e
 			if len(compact) > 0 && compact[0] {
 				if !delegationFinished(t) {
 					info = object{"id": id, "phase": info["phase"], "done": false, "model_calls": t.ModelCalls}
-				} else if _, ok := info["report"]; ok {
-					delete(info, "summary")
+				} else {
+					if _, ok := info["report"]; ok {
+						delete(info, "summary")
+					}
+					// Keep boolean verdicts and zero counters, which carry meaning.
+					for name, v := range info {
+						rv := reflect.ValueOf(v)
+						switch rv.Kind() {
+						case reflect.Invalid:
+							delete(info, name)
+						case reflect.String, reflect.Slice, reflect.Map:
+							if rv.Len() == 0 {
+								delete(info, name)
+							}
+						}
+					}
 				}
 			}
 			if info["success"] == true && t.BranchOnly && !t.Delegate.PatchOnly {
@@ -577,13 +729,22 @@ func (a *App) waitDelegation(id string, seconds int, compact ...bool) (string, e
 			return string(raw), err
 		}
 		select {
-		case <-lifetime.Done():
-			return "", lifetime.Err()
+		case <-ctx.Done():
+			return "", ctx.Err()
 		case <-time.After(min(time.Until(until), 750*time.Millisecond)):
 		}
 	}
 }
 
+func (d *delegation) assistantModel(media bool) string {
+	if d.Effort == "fast" {
+		return "gemini-4-neon-low"
+	}
+	if media {
+		return defaultMediaModel
+	}
+	return neonBoss
+}
 func (a *App) delegated() bool { return a.flow != nil && a.flow.delegation != nil }
 func (a *App) noteDispatch(role string, n int, model string) error {
 	if !a.delegated() {

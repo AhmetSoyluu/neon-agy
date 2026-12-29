@@ -29,8 +29,11 @@ const (
 // The encrypted job captures the identity of every approved input. Original
 // names, directory paths and file metadata stay out of the Gemini prompt.
 type imageSpec struct {
-	Files    []imageSource
-	ScoreMax int
+	Criteria       []string `json:",omitempty"`
+	PassScore      *float64 `json:",omitempty"`
+	ReferenceIndex int      `json:",omitempty"`
+	Files          []imageSource
+	ScoreMax       int
 }
 type imageSource struct {
 	Path, Digest  string
@@ -46,7 +49,10 @@ func imageInput(root string, args toolArgs) (string, error) {
 	if len(args.Additional) >= maxImageFiles || args.ScoreMax < 0 || args.ScoreMax > 100 || args.Start != 0 || args.Duration != 0 {
 		return "", errors.New("1–8 görsel seçin, puan ölçeği 1–100 olabilir. Görselde süre kullanılamaz")
 	}
-	spec := imageSpec{ScoreMax: args.ScoreMax}
+	spec := imageSpec{ScoreMax: args.ScoreMax, Criteria: args.Criteria, PassScore: args.PassScore, ReferenceIndex: args.ReferenceIndex}
+	if err := spec.validateRubric(1 + len(args.Additional)); err != nil {
+		return "", err
+	}
 	for _, path := range append([]string{args.Source}, args.Additional...) {
 		spec.Files = append(spec.Files, imageSource{Path: path})
 	}
@@ -162,7 +168,13 @@ func (s imageSpec) prompt(task string) string {
 	if len(names) > 1 {
 		p += "Compare the images side by side. Refer to them by number, never by assumed original filename. "
 	}
-	if s.ScoreMax > 0 {
+	if s.ReferenceIndex != 0 {
+		p += fmt.Sprintf("Use image %d as the comparison reference. ", s.ReferenceIndex)
+	}
+	if len(s.Criteria) > 0 {
+		names, _ := json.Marshal(s.Criteria)
+		p += fmt.Sprintf(`Evaluate each image on all of these criteria in this order: %s. Maximum per criterion: %d. Do not decide pass or fail. JSON only: {"answer":"comparison","images":[{"index":1,"evidence":"visual reasons","criteria":[{"name":"criterion","score":8,"evidence":"observation","deductions":[{"where":"area","amount":2,"reason":"why"}],"to_pass":"specific improvements"}]}]}. Return exactly %d images. Explain every deduction. Deduction amounts must sum to maximum minus score for each criterion. If no deduction use []. If a part is invisible set status to "not_visible", omit score and explain how to show it. `, names, s.ScoreMax, len(s.Files))
+	} else if s.ScoreMax > 0 {
 		p += fmt.Sprintf("Score EACH image on a 0 to %d scale using the user's criteria. Return JSON only with this structure: {\"answer\":\"overall verdict and comparison\",\"images\":[{\"index\":1,\"score\":0,\"evidence\":\"specific visual reasons and useful fixes\"}]}. Include exactly %d objects in images, one per file. Scores must be numbers. ", s.ScoreMax, len(names))
 	}
 	if s.ScoreMax == 0 {
@@ -172,19 +184,24 @@ func (s imageSpec) prompt(task string) string {
 }
 
 type imageOpinion struct {
-	Index    int      `json:"index"`
-	Score    *float64 `json:"score,omitempty"`
-	Evidence string   `json:"evidence,omitempty"`
-	Width    int      `json:"width"`
-	Height   int      `json:"height"`
-	Read     bool     `json:"read"`
+	Criteria []criterionResult `json:"criteria,omitempty"`
+	Passed   *bool             `json:"passed,omitempty"`
+	Index    int               `json:"index"`
+	Score    *float64          `json:"score,omitempty"`
+	Evidence string            `json:"evidence,omitempty"`
+	Width    int               `json:"width"`
+	Height   int               `json:"height"`
+	Read     bool              `json:"read"`
 }
 
 func (s imageSpec) report(answer string) (string, string, error) {
 	var result struct {
-		Answer   string         `json:"answer"`
-		Images   []imageOpinion `json:"images"`
-		ScoreMax int            `json:"score_max,omitempty"`
+		Passed         *bool          `json:"passed,omitempty"`
+		PassScore      *float64       `json:"pass_score,omitempty"`
+		ReferenceIndex int            `json:"reference_index,omitempty"`
+		Answer         string         `json:"answer"`
+		Images         []imageOpinion `json:"images"`
+		ScoreMax       int            `json:"score_max,omitempty"`
 	}
 	n := len(s.Files)
 	rows := make([]imageOpinion, n)
@@ -200,10 +217,10 @@ func (s imageSpec) report(answer string) (string, string, error) {
 			return "", "", bad
 		}
 		for _, item := range result.Images {
-			if item.Index < 1 || item.Index > n || rows[item.Index-1].Index != 0 || (s.ScoreMax > 0 && (item.Score == nil || *item.Score < 0 || *item.Score > float64(s.ScoreMax))) || strings.TrimSpace(item.Evidence) == "" {
+			if item.Index < 1 || item.Index > n || rows[item.Index-1].Index != 0 || (len(s.Criteria) == 0 && s.ScoreMax > 0 && (item.Score == nil || *item.Score < 0 || *item.Score > float64(s.ScoreMax))) || strings.TrimSpace(item.Evidence) == "" {
 				return "", "", bad
 			}
-			if s.ScoreMax == 0 {
+			if s.ScoreMax == 0 || len(s.Criteria) > 0 {
 				item.Score = nil
 			}
 			rows[item.Index-1] = item
@@ -214,6 +231,25 @@ func (s imageSpec) report(answer string) (string, string, error) {
 		rows[i].Width = f.Width
 		rows[i].Height = f.Height
 		rows[i].Read = true
+	}
+	result.Passed = nil
+	result.PassScore = s.PassScore
+	result.ReferenceIndex = s.ReferenceIndex
+	passed := true
+	for i := range rows {
+		row := &rows[i]
+		row.Passed = nil
+		if len(s.Criteria) == 0 {
+			row.Criteria = nil
+			continue
+		}
+		if err := s.evaluate(row); err != nil {
+			return "", "", err
+		}
+		passed = passed && *row.Passed
+	}
+	if len(s.Criteria) > 0 {
+		result.Passed = &passed
 	}
 	result.Images = rows
 	result.ScoreMax = s.ScoreMax
@@ -234,7 +270,7 @@ func (a *App) imageAnalysis(t *taskItem) (string, string, error) {
 	for i := range files {
 		files[i] = filepath.Join(dir, stillFile(i))
 	}
-	req := mediaRequest{Prompt: spec.prompt(t.Task), Model: defaultMediaModel, Seconds: 300}
+	req := mediaRequest{Prompt: spec.prompt(t.Task), Model: t.Delegate.assistantModel(true), Seconds: 300}
 	reply, err := a.mediaPool(req.Model, a.inspect, func(n int) (mediaReply, Outcome) {
 		current := req.forAccount(n, a.resolveMediaModel)
 		if e := a.reserveCall("image"); e != nil {

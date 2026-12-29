@@ -55,6 +55,8 @@ func main() {
 		} else {
 			reply = `{"tasks":["alpha","beta","gamma"],"files":[["alpha.txt"],["beta.txt"],["gamma.txt"]],"models":["neon","helium","helium"]}`
 		}
+	case strings.HasPrefix(filepath.Base(cwd), "agent-") && strings.Contains(args, "stay-in-scope"):
+		reply = "No authorized changes"
 	case strings.HasPrefix(filepath.Base(cwd), "agent-"):
 		isCopy := strings.HasPrefix(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(cwd)))), "Neon-Patch-") && filepath.Base(filepath.Dir(filepath.Dir(cwd))) == "trees"
 		if !isCopy && !strings.HasPrefix(cwd, filepath.Join(root, "NeonAgy", "swarm")+string(os.PathSeparator)) {
@@ -65,6 +67,15 @@ func main() {
 			os.Exit(53)
 		}
 		if isCopy {
+			if strings.Contains(args, "Only change files") {
+				data, e := os.ReadFile("base.txt")
+				if e != nil || string(data) != "latest" {
+					os.Exit(77)
+				}
+				if _, err := os.Stat("private.txt"); err == nil {
+					os.Exit(78)
+				}
+			}
 			if _, err := os.Stat("base.txt"); err != nil {
 				os.Exit(67)
 			}
@@ -92,6 +103,100 @@ func main() {
 			panic(err)
 		}
 		reply = "fixture applied"
+	case strings.Contains(args, "clip-01.mp4"):
+		var rows []map[string]any
+		for i := 1; i <= 4; i++ {
+			name := fmt.Sprintf("clip-%02d.mp4", i)
+			if _, err := os.Stat(name); os.IsNotExist(err) {
+				break
+			}
+			_, tail, ok := strings.Cut(args, name+" (")
+			var ms int
+			if n, err := fmt.Sscanf(tail, "%d ms)", &ms); !ok || n != 1 || err != nil || ms < 1 {
+				os.Exit(56)
+			}
+			if i == 2 && strings.Contains(args, "partial-proof") {
+				ms--
+			}
+			fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s","VideoOptions":{"ContentLayers":["frames","audio"],"StartTime":0,"EndTime":%d}}}}}`+"\n", name, ms)
+			rows = append(rows, map[string]any{"index": i, "summary": fmt.Sprintf("recording %d", i)})
+		}
+		data, _ := json.Marshal(map[string]any{"comparison": "Compared in order", "sources": rows})
+		reply = string(data)
+	case strings.Contains(args, "Use AGY search_web"):
+		fmt.Println(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"search_web","state":"DONE","tool_info":{}}}`)
+		if !strings.Contains(args, "missing-page") {
+			fmt.Println(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_url_content","state":"DONE","tool_info":{"Parameters":{"URL":"https://example.org/article"},"Output":{"Content":"2026-12-28 Example data for offline testing.","StatusCode":200}}}}`)
+		}
+		reply = `{"claims":[{"claim":"Test data","date":"2026-12-28","url":"https://example.org/article","evidence":"Example data for offline testing."}]}`
+		if strings.Contains(args, "missing-page") {
+			reply = strings.ReplaceAll(reply, "example.org", "example.invalid")
+		}
+	case strings.Contains(args, "Compare the verified observations"):
+		reply = "Compared in order"
+	case strings.Contains(args, "schema-check"):
+		reply = `{"answer":4}`
+		if strings.Contains(args, "failed validation") {
+			reply = `{"answer":"passed"}`
+		}
+	case strings.Contains(args, "Search inventory"):
+		reply = `{"files":[],"terms":["PricingDelta"]}`
+		for i := 1; i <= 8; i++ {
+			file := fmt.Sprintf("document-%02d.txt", i)
+			data, err := os.ReadFile(file)
+			if err != nil {
+				break
+			}
+			if strings.Contains(string(data), "NO_UPLOAD_MARK") || strings.Contains(string(data), "danger.go") || strings.Contains(string(data), ".env") || strings.Contains(string(data), "unsafe.py") {
+				os.Exit(93)
+			}
+			fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s"}}}}`+"\n", file)
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.Contains(line, "kargo_ucreti") && strings.Contains(line, "dosya_137.py") {
+					num, _, _ := strings.Cut(line, "|")
+					reply = fmt.Sprintf(`{"files":[%s],"terms":["kargo","shipping","delivery","island"]}`, num)
+				}
+			}
+		}
+	case strings.Contains(args, "original line numbers"):
+		for i := 1; i <= 8; i++ {
+			file := fmt.Sprintf("document-%02d.txt", i)
+			if _, e := os.Stat(file); e != nil {
+				break
+			}
+			fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s"}}}}`+"\n", file)
+		}
+		reply = `{"answer":"found","evidence":[{"file":"document-01","line_start":2,"line_end":2,"quote":"func PricingDelta() {}"}]}`
+		if strings.Contains(args, "Teslimat bedeli") || strings.Contains(args, "blank-probe") {
+			reply = `{"answer":"none","evidence":[],"next_terms":["more"]}`
+			for i := 1; i <= 8; i++ {
+				file := fmt.Sprintf("document-%02d.txt", i)
+				data, _ := os.ReadFile(file)
+				if strings.Contains(string(data), "26|def kargo_ucreti(ada):") && strings.Contains(args, "Teslimat bedeli") {
+					reply = fmt.Sprintf(`{"answer":"on the island","evidence":[{"file":"document-%02d","line_start":26,"line_end":26,"quote":"def kargo_ucreti(ada):"}]}`, i)
+				}
+			}
+		}
+		if strings.Contains(args, "two-facts") {
+			data, _ := os.ReadFile("document-01.txt")
+			switch {
+			case strings.Contains(string(data), "26|def kargo_ucreti"):
+				reply = `{"answer":"document-01 contains the first function.","need_more":true,"next_terms":["demo_203"],"evidence":[{"file":"document-01","line_start":26,"line_end":26,"quote":"def kargo_ucreti(ada):"}]}`
+			case strings.Contains(string(data), "1|def demo_203"):
+				reply = `{"answer":"document-01 contains the second function.","evidence":[{"file":"document-01","line_start":1,"line_end":1,"quote":"def demo_203():"}]}`
+			default:
+				reply = `{"answer":"none","evidence":[]}`
+			}
+		}
+		if strings.Contains(args, "page-probe") {
+			data, _ := os.ReadFile("document-01.txt")
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.Contains(line, "Second paragraph") {
+					n, _, _ := strings.Cut(line, "|")
+					reply = fmt.Sprintf(`{"answer":"on page two","evidence":[{"file":"document-01","line_start":%s,"line_end":%s,"quote":"Second paragraph"}]}`, n, n)
+				}
+			}
+		}
 	case strings.Contains(args, "document-01.txt"):
 		if strings.Contains(args, "long.md") || !strings.Contains(args, "Never include paths") {
 			os.Exit(65)
@@ -141,6 +246,15 @@ func main() {
 			fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s"}}}}`+"\n", name)
 		}
 		reply = `{"answer":"left","images":[{"index":1,"score":8.5,"evidence":"red"},{"index":2,"score":6,"evidence":"blue"}]}`
+		if strings.Contains(args, "Maximum per criterion") {
+			if strings.Contains(args, "9.25") || strings.Contains(args, `"passed"`) || strings.Contains(args, "pass_score") {
+				os.Exit(87)
+			}
+			reply = `{"answer":"assessed","passed":true,"images":[{"index":1,"evidence":"red","criteria":[{"name":"face","score":10,"evidence":"face visible","deductions":[]},{"name":"eyes","score":9,"evidence":"edge","deductions":[{"where":"left","amount":1,"reason":"blur"}],"to_pass":"sharpen"}]},{"index":2,"evidence":"blue","criteria":[{"name":"face","score":10,"evidence":"visible","deductions":[]},{"name":"eyes","status":"not_visible","evidence":"hidden","deductions":[]}]}]}`
+			if strings.Contains(args, "missing-row") {
+				reply = strings.Replace(reply, `"name":"eyes"`, `"name":"other"`, 1)
+			}
+		}
 	case strings.Contains(args, "Open the file dilim-"):
 		name := "dilim-01.mp4"
 		if strings.Contains(args, "Open the file dilim-02.mp4") {

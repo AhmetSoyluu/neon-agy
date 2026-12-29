@@ -1,10 +1,12 @@
 <p align="center"><img src="panel/mark.png" width="90" alt="Neon"></p>
 
-# Neon Hesap Merkezi 6.2.1
+# Neon Hesap Merkezi 6.3.2
 
 Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI kullanın. Panelde her hesabın kalan kotasını ve yenilenme zamanını izleyin. Otomatik geçiş açıkken Neon, kota sınırına ulaşan hesabın yerine sıradaki uygun hesapla kayıtlı konuşmayı sürdürmeyi dener. İki hesapla kullanım için üçüncü yuvayı boş bırakabilirsiniz.
 
 **`neon`** proje klasöründe Antigravity terminalini, **`neon panel`** masaüstü uygulamasını açar. Terminali kullanırken panel kapalı kalabilir. Normal `agy` komutu ve daha önce açılmış oturumlar bağımsız çalışır.
+
+[Neon MCP 6.3.2 değişiklikleri](docs/6.3.2-mcp.md) gizli değer süzgecini açıklar. [6.3.1 kılavuzu](docs/6.3.1-mcp.md) büyük projelerde arama, kapsam ve kanıt alanları, sahne tespiti ve hata durumlarını açıklar. [6.3 temel örnekleri](docs/6.3.0-mcp.md) belge inceleme, kayıt karşılaştırma, puanlama, çoklu bekleme ve sınırlandırılmış kod devrini gösterir.
 
 ## Hızlı başlangıç
 
@@ -190,20 +192,22 @@ Claude hedefi, kapsamı ve kabul ölçütlerini verir. Orchestrator Neon görev 
 |---|---|
 | `neon_projects` | Parametre almadan MCP izni olan yerel proje köklerini listeler. İzinleri değiştirmez. Yolu bilinmeyen veya artık erişilemeyen kayıtlar `unresolved_count`, okunamayanlar `unreadable_count` alanında görünür. |
 | `neon_capabilities` | Yerel araçları, kayıtlı hesap yuvalarını, proje izinlerini ve Git durumunu gösterir. Canlı kota için `neon_quota` kullanılır. |
-| `neon_delegate` | Güvenilir projenin son commit'inden ayrı Git çalışma alanlarında kod görevi başlatır. Kaydedilmemiş değişiklikleri dahil etmez. `agents=0` otomatik, 1–3 sabit uzman sayısıdır. Git olmayan güvenilir bir klasörde `patch_only=true` seçilirse geçici metin kopyasında çalışır. Sonucu `neon_task_diff` ile alın. |
-| `neon_wait` | En çok 180 saniye bekler. `compact=true` ile iş sürerken yalnız `id`, `phase`, `done` ve `model_calls` gelir. Rapor gönderildiğinde özet tekrarlanmaz. `done`, `success`, model ve hesap geçmişi, test komutları, `test_state`, doğrulanmış commit ve hata ayrı alanlardadır. `not_found` test geçişi sayılmaz. |
-| `neon_revise` | Başarılı görevin kimliği ve yeni geri bildirimle eski dalı doğrular. Aynı başlangıç commit'i üzerinde yeni bir dalda önceki sonuç ve düzeltmeyi birlikte verir. |
+| `neon_delegate` | Güvenilir projenin son commit'inden ayrı Git çalışma alanlarında kod görevi başlatır. Varsayılan olarak yalnız commit içeriğini kullanır. `include_uncommitted=true` ile izlenen dosyaların diskteki hali geçici kopyaya alınır ve yalnız yama döner. `allowed_paths` teslim kapsamını sınırlar. `agents=0` otomatik, 1–3 sabit uzman sayısıdır. Git olmayan güvenilir bir klasörde `patch_only=true` seçilirse geçici metin kopyasında çalışır. Sonucu `neon_task_diff` ile alın. |
+| `neon_wait` | Tek `id` veya en fazla 32 `ids` için `until=any` ya da `until=all` ile en çok 180 saniye bekler. `compact=true` ile iş sürerken yalnız `id`, `phase`, `done` ve `model_calls` gelir. Rapor gönderildiğinde özet tekrarlanmaz. `done`, `success`, model ve hesap geçmişi, test komutları, `test_state`, doğrulanmış commit ve hata ayrı alanlardadır. `not_found` test geçişi sayılmaz. |
+| `neon_revise` | Danışma, proje inceleme, görsel ve medya işlerinde kaynakları yeniden doğrulayarak devam sorusu alır. Yerel kaynak için yeniden `allow_upload=true` gerekir. Başarılı kod görevinde eski dalı doğrular. Aynı başlangıç commit'i üzerinde yeni bir dalda önceki sonuç ve düzeltmeyi birlikte verir. |
 | `neon_resume` | Yarım kalan kod görevinde `can_resume` doğruysa tamamlanan işçileri veya birleştirilmiş çalışmayı kullanır. Ses ve video işlerinde doğrulanmış dilimleri yeniden kullanır. `saved_chunks` kayıtlı dilim sayısıdır. Yeniden kullanılan dilimlerde `onbellek=true` görünür. Kaynak değişirse yeniden kullanım durur. Harcanmış çağrılar korunur. `max_calls` sadece açık izinle toplam tavanı yükseltir. |
 | `neon_cancel` | Sadece belirtilen devir için iptal ister. Son durumu `neon_wait` ile doğrulayın. |
-| `neon_consult` | Soruya `files` ile en çok 8 proje içi UTF-8 metni ekleyebilir. Her biri en fazla 16 MiB olan dosyaların ilk 128 KiB bölümü gönderilir. `allow_upload=true` gerekir. Gizli dosyalar ve anahtarlar reddedilir. `files_read` ve `truncated_files` alanlarını kontrol edin. |
-| `neon_image` | `files` sırasıyla 1–8 yerel PNG, JPEG veya WebP görselini tek `question` ile değerlendirir. Google’a anonim PNG kopyaları gönderme izni gerekir. Her görselde sıra, boyutlar, `read` ve `evidence` döner. `score_max` ile 1–100 arası bir üst sınır seçilebilir. |
-| `neon_frame` | Proje içi videodan veya herkese açık YouTube kaynağından `seconds` anındaki kareyi yeni klasöre PNG olarak çıkarır. Ondalıklı saniye destekler. Model çağırmaz. |
-| `neon_media` | Proje içi medya veya herkese açık YouTube bağlantısı için ses ve görüntü incelemesi yapar. `kind=image` görselleri `source` ve `additional_sources` ile alır. `kind=audio` yalnız sesi, `kind=video` iki katmanı gerektirir. Yerel dosya ancak Google'a gönderilmesine izin verildiyse `allow_upload=true` ile verilir. YouTube için saniye cinsinden `start_seconds` ve `duration_seconds` kullanılabilir. |
-| `neon_read_report` | Uzun raporu `offset=0` ile başlatın, `next_offset` ile birleştirin. |
+| `neon_explore` | `question` ve isteğe bağlı `paths` ile proje içinde arar. `allow_upload=true` izni süzülen göreli dosya adlarını, simgeleri ve seçilen metinleri kapsar. `answer_status`, `files_read_count`, `files_total` ve `verified` alanlarını denetleyin. |
+| `neon_research` | AGY web araması. Açılan sayfadaki alıntı ile tarihi ayrı doğrular. Tarih doğrulanamazsa `date=null` döner. Elenen iddiaların nedenleri `rejected` alanındadır. AGY sayfa metnini vermediğinde Neon herkese açık HTTPS kaynağını doğrudan doğrular. |
+| `neon_consult` | Soruya `files` ile en çok 8 proje içi UTF-8 metni, metin katmanlı PDF veya DOCX ekleyebilir. Her biri en fazla 16 MiB olan dosyaların ilk 128 KiB bölümü gönderilir. `allow_upload=true` gerekir. Gizli dosyalar ve anahtarlar reddedilir. `files_read` ve `truncated_files` alanlarını kontrol edin. |
+| `neon_image` | `files` sırasıyla 1–8 yerel PNG, JPEG veya WebP görselini tek `question` ile değerlendirir. Google’a anonim PNG kopyaları gönderme izni gerekir. Her görselde sıra, boyutlar, `read` ve `evidence` döner. `score_max` ile 1–100 arası bir üst sınır seçilebilir. `criteria` ile 1–12 ölçüt belirtin. `pass_score` yerelde uygulanır. `reference_index` ilk resim için 1’dir. |
+| `neon_frame` | Proje içi videodan veya herkese açık YouTube kaynağından `seconds` anındaki kareyi yeni klasöre PNG olarak çıkarır. `seconds_list` ile 24 kareye kadar toplu çıkarım, `contact_sheet` ile zaman damgalı levha, `detect_scenes` ve isteğe bağlı `scene_threshold` ile yerel sahne tespiti sağlar. `output_dir` proje içindedir. `cleanup=preview` ile listeleyip `cleanup=delete` ve `cleanup_id` ile doğrulanmış çıktıları silebilirsiniz. Model çağırmaz. |
+| `neon_media` | Proje içi medya veya herkese açık YouTube bağlantısı için ses ve görüntü incelemesi yapar. `kind=image` görselleri `source` ve `additional_sources` ile alır. `kind=audio` yalnız sesi, `kind=video` iki katmanı gerektirir. Yerel dosya ancak Google'a gönderilmesine izin verildiyse `allow_upload=true` ile verilir. Yerel ve YouTube kaynakları `start_seconds` ve `duration_seconds` kabul eder. `additional_sources` ile toplam 2–4 ses veya video kaydı karşılaştırılabilir. |
+| `neon_read_report` | Uzun raporu `offset=0` ile başlatın, `next_offset` ile birleştirin. `save=true` tam raporu ayrı bir dosyaya yazar. |
 
 6.2.1 sürümünde `neon_consult` geçici dosya yollarını ve yerel kaynak bağlantılarını `document-01` gibi takma adlarla gösterir. MCP görev metinlerinde ve danışma ya da medya raporlarında sıradan HTTPS adresleri ve tek başına geçen “anahtar”, “token”, “parola” veya “şifre” gibi sözcükler kabul edilir. Girişte ve yanıtta belirgin kimlik bilgisi kalıpları engellenir. Rapor boyutu en çok 2 MiB'dır. Hata metni boyut sınırını veya eşleşen kuralı belirtir ve algılanan değeri içermez. Dosya filtresi tüm hassas içerikleri tanıyamayabilir. Göndermeden önce belgeleri kontrol edin.
 
-Her yeni iş için benzersiz bir `request_id` (6–96 Latin harfi, rakam, nokta, alt çizgi veya tire) ve `task` verilir. `neon_image` aynı amaçla `question` kullanır. `neon_frame` doğrudan sonuç döndürür. Taşıma hatasında aynı anahtar ve aynı girdiler tekrar kullanılır. Tekilleştirme proje panosundaki kayıt durduğu sürece geçerlidir. Varsayılan üst sınır iş başına 8 Neon model denemesidir. Başarısız denemeler, yeniden deneme, ekran ve kod incelemesi de sayılır. Proje sınırı daha düşükse o geçerlidir. Yeni düzeltme ayrı bir görevdir. Birden fazla istekte toplam bütçeyi çağıran istemci izler.
+Her yeni iş için benzersiz bir `request_id` (6–96 Latin harfi, rakam, nokta, alt çizgi veya tire) ve `task` verilir. `neon_image`, `neon_explore` ve `neon_research` aynı amaçla `question` kullanır. `neon_frame` doğrudan sonuç döndürür. Taşıma hatasında aynı anahtar ve aynı girdiler tekrar kullanılır. Tekilleştirme proje panosundaki kayıt durduğu sürece geçerlidir. Varsayılan üst sınır iş başına 8 Neon model denemesidir. Başarısız denemeler, yeniden deneme, ekran ve kod incelemesi de sayılır. Proje sınırı daha düşükse o geçerlidir. Yeni düzeltme ayrı bir görevdir. Birden fazla istekte toplam bütçeyi çağıran istemci izler.
 
 `neon_delegate` ve `neon_revise` için isteğe bağlı `test_command` alanına örneğin `python -m unittest`, `python -m pytest -q`, `go test ./...` veya `npm test` yazılabilir. Kabuk çalıştırılmaz. Komut verilmezse Neon proje yapılandırmasını ve test dosyalarını tarar. pytest eksikse unittest ile dener. `success` teslimi belirtir. `tests_passed` ve `test_state` test sonucunu gösterir. `env_error` durumunda eksik test ortamı için model onarımı harcanmaz. `not_found` testin koşmadığını belirtir.
 
@@ -228,14 +232,14 @@ neon proje mcp ac
 - `neon_queue_edit` sıradaki bir görevin açıklamasını (`task`) ve isteğe bağlı uzman sayısını (`agents`) günceller.
 - `neon_queue_move` sıradaki bir görevi yeniden sıralar (`direction`: `one`, `yukari`, `sonraya`, `asagi`, `basa`, `sona`).
 - `neon_task_detail` görev ve uzman durumunu, `model_calls`, `call_limit`, `page_test` ve varsa dal bilgilerini verir.
-- `neon_task_diff` verilen `id` için ikili içerikten arındırılmış unified diff döndürür.
+- `neon_task_diff` verilen `id` için ikili içerikten arındırılmış unified diff döndürür. `stat_only` değişiklik sayısını, `file` tek dosyanın farkını, `save` tam yamanın yolunu ve SHA-256 değerini verir.
 - `neon_branches` etkinleştirilmiş projedeki izole `neon/*` yerel dallarını listeler.
 - `neon_report` e-posta ve gizli anahtar paylaşmadan proje görev özetini, 7 günlük sayaçları ve Markdown raporu döndürür.
 - `neon_doctor` e-posta ve gizli anahtar paylaşmadan salt okunur yerel sistem durumunu döndürür.
 - `neon_memory` proje hafızasını listeler (`action: "list"`) veya yeni karar/görev/not ekler (`action: "add"`). Gizli anahtar içeren metinler reddedilir.
 - `neon_quota` ve `neon durum --json` aynı bilgileri döndürür. `accounts` hesap bazındaki kotaları, `summary` ortak özeti, `route` tahmini seçim sırasını gösterir. Kota ve giriş durumunu sorgular. Hesap ayırmaz. E-posta adreslerini ve profil kimliklerini döndürmez. Özet her zaman bağlı hesaplara göre hesaplanır. Otomatik geçiş kapalıysa seçim tek hesapla sınırlıdır.
 - `neon_project_map` isteğe bağlı `goal` alanıyla proje dosyaları, tahmini bağlantılar ve ilgili testler hakkında bilgi verir. Dosya adları proje içeriğidir.
-- `neon_review` izlenen yerel Git değişikliklerini bağımsız denetçi ajana inceletir.
+- `neon_review` Git değişikliklerini `base` ve `paths` ile inceletir. Git dışında `before_dir` ve `after_dir` veya `patch_file` için `allow_upload` gerekir. `request_id` ile arka planda çalışır.
 
 Erişimi `neon proje mcp kapat` ile kapatın.
 

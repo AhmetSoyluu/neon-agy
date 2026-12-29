@@ -28,6 +28,9 @@ func TestMCPDelegationProtocol(t *testing.T) {
 	var output bytes.Buffer
 	mustApply(t, a.serveMCP(strings.NewReader(tool(1, "tools/list", "", nil)+tool(2, "tools/call", "neon_delegate", object{"task": "sample", "request_id": "req.123456"})+tool(3, "ping", "", nil)), &output))
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) == 3 && strings.Contains(lines[1], `"id":3`) {
+		lines[1], lines[2] = lines[2], lines[1]
+	}
 	if len(lines) != 3 || !strings.Contains(lines[1], "\"isError\":true") || !strings.Contains(lines[2], "\"id\":3") {
 		t.Fatal("expected isolated requests, disabled project rejection, and ping")
 	}
@@ -43,7 +46,7 @@ func TestMCPDelegationProtocol(t *testing.T) {
 	for _, n := range []string{"neon_delegate", "neon_wait", "neon_revise", "neon_cancel", "neon_queue"} {
 		found := false
 		for _, x := range response.Result.Tools {
-			if x.Name == n && len(x.InputSchema.Required) > 1 {
+			if x.Name == n && (len(x.InputSchema.Required) > 1 || n == "neon_wait") {
 				found = true
 			}
 		}

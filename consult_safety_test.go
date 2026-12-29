@@ -154,3 +154,45 @@ func TestConsultMCPMediaRule(t *testing.T) {
 		}
 	}
 }
+
+func TestConsultMCPCodeIdentifiers(t *testing.T) {
+	for _, s := range []string{
+		"const anahtar = e => [...e].map(k => k)",
+		"  const anahtar = (id, o) => id + '|' + o.hal;",
+		"D.anahtar = an; SB.ATLAS.sahip = an;",
+		"if (o.anahtar === an) { return; }",
+		"let token = lexer.next();",
+		"token := scanner.Text()\n",
+		"cevap: `o.anahtar = an` satırı",
+		"anahtar: ['Platform anahtarı', \"Selin'in çantasından. Soğuk.\"],",
+		"anahtar: { not: 'Kapısı duruyordur herhâlde.', c(c) { c.save(); } }",
+		"IYAy8GpwIQAzsG/AIZA1gGVAMJA1sGrQMFA2oGAwTqAmoGRg",
+	} {
+		data, _ := json.Marshal(map[string]string{"quote": s, "answer": "ilk satır\n" + s})
+		for _, form := range []string{s, string(data)} {
+			if rule := credentialRule(form); rule != "" {
+				t.Errorf("code rejected as %s: %q", rule, form)
+			}
+		}
+	}
+	for _, s := range []string{
+		"const parola = \"kedicik\";", "const token = 'abc def';", "o.token = 'kedicik';", "if (parola === 'kedicik') {}",
+		"parola = kedicik", "parola: kedicik", "db.password=kedicik", "db.password=kedicik;Server=x", "spring.datasource.password = kedicik\n",
+		"const token = abc000;", "o.token = abc000;", "token := \"kedicik\"", "const token = atob('a2VkaWNpaw');", "const token = String(`kedicik`);",
+		"anahtar: ['kedicik']", "anahtar: kedicik", "password: ['iki kelime']", "anahtar: { not: 'iki kelime', token: 'kedicik' }",
+		"const anahtar = e => e; const parola = 'kedicik'", "D.anahtar = an; api_key=kedicik", "o.anahtar === an && x('AIza" + strings.Repeat("abc000", 5) + "')",
+		"https://example.org?key=kedicik", "{\"token\":\"kedicik\"}",
+		"db.password = kedicik;Server=x", "jdbc.password = kedicik; user = a", "config.password = kedicik;", "const password = kedicik;", "app.secret = kedicik;", "x.api_key = kedicik;", "o.token = kedicik;",
+		"password == kedicik", "password := kedicik\n", "token := kedicik\n", "token == kedicik\n", "const anahtar = x => 'kedicik'", "const anahtar = (x) => 'kedicik'", "anahtar: ['Benim gizli sözüm burada']", "anahtar: { not: 'Benim gizli sözüm' }",
+	} {
+		for _, value := range []string{s, "ilk satır\n" + s, "ilk satır\t" + s} {
+			data, _ := json.Marshal(map[string]string{"answer": value})
+			nested, _ := json.Marshal(map[string]string{"report": string(data)})
+			for _, form := range []string{value, string(data), string(nested)} {
+				if credentialRule(form) == "" {
+					t.Errorf("credential missed: %q", form)
+				}
+			}
+		}
+	}
+}
