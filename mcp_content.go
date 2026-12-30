@@ -97,6 +97,39 @@ func codeAssignment(text string, start, end int) bool {
 	return name == "anahtar" && plainKeyText.MatchString(after)
 }
 
+// XML keeps a value in an element, an attribute pair or a resource entry. The
+// name comes from the tag, so the assignment rule above cannot see it.
+const xmlName = `[\pL\pN_.:-]*(?:api[_-]?key|password|passwd|pwd|parola|ş[iİı]fre|secret|token|(?:private|access|secret)[_-]?key)`
+const xmlNamed = `\b(?:name|key)[ \t]*=[ \t]*["'](?P<name>` + xmlName + `)["']`
+const xmlValued = `\bvalue[ \t]*=[ \t]*["'](?P<value>[^"'<>]+)["']`
+
+var xmlCredentials = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)<(?P<name>` + xmlName + `)(?:\s[^<>]*)?>[\s+-]*(?P<value>[^<>\s][^<>]*)</`),
+	regexp.MustCompile(`(?i)<[^<>]*` + xmlNamed + `[^<>]*>[\s+-]*<value>[\s+-]*(?P<value>[^<>\s][^<>]*)</value>`),
+	regexp.MustCompile(`(?i)<[^<>]*` + xmlNamed + `[^<>]*` + xmlValued),
+	regexp.MustCompile(`(?i)<[^<>]*` + xmlValued + `[^<>]*` + xmlNamed),
+}
+
+// A reference, a switch, a caption of several plain words or the bare word
+// itself is not a stored value.
+var xmlHarmless = regexp.MustCompile(`(?i)^(?:\$\([^()]*\)|\$?\{[^{}]*\}|\{\{[^{}]*\}\}|%[^%]+%|true|false|\pL+(?:[ ]\pL+)+[ ]?[.:?!…*]*|(?:password|parola|şifre|token|api key)[ ]?[:?*]?)$`)
+
+func xmlCredential(text string) bool {
+	if !strings.Contains(text, "<") {
+		return false
+	}
+	for _, re := range xmlCredentials {
+		name, value := re.SubexpIndex("name"), re.SubexpIndex("value")
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			// The public key token of an assembly is published with it.
+			if !strings.HasSuffix(strings.ToLower(m[name]), "publickeytoken") && !xmlHarmless.MatchString(strings.TrimSpace(m[value])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func credentialRule(text string) string {
 	// A report can hold JSON that is itself inside a JSON response.
 	for range 4 {
@@ -108,6 +141,9 @@ func credentialRule(text string) string {
 			break
 		}
 		text = plain
+	}
+	if xmlCredential(text) {
+		return "xml_credential"
 	}
 	names := secretContent.SubexpNames()
 	assigned := 2 * secretContent.SubexpIndex("credential_name")

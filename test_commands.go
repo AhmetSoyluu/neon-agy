@@ -257,7 +257,7 @@ func verifyCommandsWith(dir, profile, explicit string, leftOut bool, baseline fu
 			result.state = "failed"
 			// Relative paths are enough for a repair. A long folder name would
 			// look like a key and hide the error line.
-			return result, fmt.Errorf("%w %s", err, strings.ReplaceAll(log, filepath.Clean(dir), "."))
+			return result, fmt.Errorf("%w %s", err, dropFolder(dir)(log))
 		}
 		if (unittest || pytest || dotnet) && count == 0 {
 			noTests = true

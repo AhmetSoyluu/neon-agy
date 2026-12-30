@@ -1,12 +1,12 @@
 <p align="center"><img src="panel/mark.png" width="90" alt="Neon"></p>
 
-# Neon Hesap Merkezi 6.3.3
+# Neon Hesap Merkezi 6.3.4
 
 Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI kullanın. Panelde her hesabın kalan kotasını ve yenilenme zamanını izleyin. Otomatik geçiş açıkken Neon, kota sınırına ulaşan hesabın yerine sıradaki uygun hesapla kayıtlı konuşmayı sürdürmeyi dener. İki hesapla kullanım için üçüncü yuvayı boş bırakabilirsiniz.
 
 **`neon`** proje klasöründe Antigravity terminalini, **`neon panel`** masaüstü uygulamasını açar. Terminali kullanırken panel kapalı kalabilir. Normal `agy` komutu ve daha önce açılmış oturumlar bağımsız çalışır.
 
-[Neon MCP 6.3.3 değişiklikleri](docs/6.3.3-mcp.md) uzun kod görevlerini, sonuç alanlarını ve .NET denetimini açıklar. [6.3.2 kılavuzu](docs/6.3.2-mcp.md) gizli değer süzgecini anlatır. [6.3.1 kılavuzu](docs/6.3.1-mcp.md) büyük projelerde arama, kapsam ve kanıt alanları, sahne tespiti ve hata durumlarını açıklar. [6.3 temel örnekleri](docs/6.3.0-mcp.md) belge inceleme, kayıt karşılaştırma, puanlama, çoklu bekleme ve sınırlandırılmış kod devrini gösterir.
+[Neon MCP 6.3.4 değişiklikleri](docs/6.3.4-mcp.md) XML içindeki gizli değerleri ve .NET ortam hatasını açıklar. [6.3.3 kılavuzu](docs/6.3.3-mcp.md) uzun kod görevlerini, sonuç alanlarını ve .NET denetimini açıklar. [6.3.2 kılavuzu](docs/6.3.2-mcp.md) gizli değer süzgecini anlatır. [6.3.1 kılavuzu](docs/6.3.1-mcp.md) büyük projelerde arama, kapsam ve kanıt alanları, sahne tespiti ve hata durumlarını açıklar. [6.3 temel örnekleri](docs/6.3.0-mcp.md) belge inceleme, kayıt karşılaştırma, puanlama, çoklu bekleme ve sınırlandırılmış kod devrini gösterir.
 
 ## Hızlı başlangıç
 

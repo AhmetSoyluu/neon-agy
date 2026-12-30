@@ -108,7 +108,7 @@ func durationLabel(n int) string {
 	return fmt.Sprintf("yaklaşık %d dk", n)
 }
 
-const currentVersion = "6.3.3"
+const currentVersion = "6.3.4"
 
 type updateInfo struct {
 	Version   string

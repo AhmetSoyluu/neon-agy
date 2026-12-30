@@ -80,7 +80,7 @@ func TestCachedReleaseRechecksInstalledVersion(t *testing.T) {
 }
 
 func TestDistributionVersion(t *testing.T) {
-	if currentVersion != "6.3.3" {
+	if currentVersion != "6.3.4" {
 		t.Fatalf("release mismatch %q", currentVersion)
 	}
 }

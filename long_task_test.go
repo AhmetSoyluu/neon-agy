@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func planReply(t *testing.T, tasks ...string) string {
@@ -343,18 +345,26 @@ func scanDotnet(text string) *dotnetLog {
 func TestDotnetResultClassification(t *testing.T) {
 	missing := "a.csproj : error MSB3030: Could not copy the file because it was not found."
 	filler := strings.Repeat("noise line\n", 1000)
+	// want: excused when the unchanged copy prints the same. Without that
+	// proof, or when the unchanged copy is fine, it is always a failure.
 	for log, want := range map[string]bool{
-		missing: false, "error NU1301: Unable to load the service index": true, "": false,
-		"wpf error BG1002: File 'Assets\\logo.png' cannot be found.":              false,
-		"A compatible .NET SDK was not found.\n\nRequested SDK version: 99.0.100": true,
+		missing: true, "error NU1301: Unable to load the service index": true, "": false,
+		"error MSB4236: The SDK 'x' could not be found":                                                  true,
+		"wpf error BG1002: File 'Assets\\logo.png' cannot be found.":                                     true,
+		"A compatible .NET SDK was not found.\n\nRequested SDK version: 99.0.100":                        true,
 		"No .NET SDKs were found.":                                                                       true,
 		"MSBUILD : error : something else":                                                               false,
 		"Failed!  - Failed: 1, Passed: 2, Skipped: 0\n" + missing:                                        false,
 		"K.cs(1,1): error CS0103: The name\n" + filler + missing:                                         false,
 		"Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n  duration: 1s\n" + missing: false,
 	} {
-		if (scanDotnet(log).setupProblem("C:/x", true, nil) != "") != want {
+		same := func() (*dotnetLog, string) { return scanDotnet(log), "C:/x" }
+		clean := func() (*dotnetLog, string) { return &dotnetLog{}, "C:/x" }
+		if (scanDotnet(log).setupProblem("C:/x", false, same) != "") != want {
 			t.Errorf("%.120q", log)
+		}
+		if scanDotnet(log).setupProblem("C:/x", true, clean) != "" || scanDotnet(log).setupProblem("C:/x", true, nil) != "" {
+			t.Errorf("excused without proof: %.120q", log)
 		}
 	}
 	for log, want := range map[string]int{
@@ -853,6 +863,63 @@ func TestPythonIdentifiersAreNotSecrets(t *testing.T) {
 	} {
 		if (credentialRule(text) != "") != blocked {
 			t.Errorf("%q: %q", text, credentialRule(text))
+		}
+	}
+}
+
+func TestXMLCredentialsAreBlocked(t *testing.T) {
+	for text, blocked := range map[string]bool{
+		"<SigningPassword>kedicik99</SigningPassword>":                                         true,
+		"<Password>\n+    kedicik99\n+  </Password>":                                           true,
+		"<Password Condition=\"'$(X)'==''\">$ecret99</Password>":                               true,
+		"<NuGetToken>kedicik</NuGetToken>":                                                     true,
+		`<add key="ApiKey" value="kedicik99" />`:                                               true,
+		`<add value='kedicik99' key='DbPassword' />`:                                           true,
+		"<data name=\"DbPassword\" xml:space=\"preserve\">\n    <value>kedicik99</value>":      true,
+		`{"text":"<add key=\"ApiKey\" value=\"kedicik99\" />"}`:                                true,
+		"<Password>$(SigningPassword)</Password>":                                              false,
+		"<Password>${DB_PASS}</Password>":                                                      false,
+		"<RequirePassword>true</RequirePassword>":                                              false,
+		"<PublicKeyToken>b77a5c561934e089</PublicKeyToken>":                                    false,
+		"<data name=\"LoginPassword\">\n  <value>Parolanızı girin:</value>":                    false,
+		`<data name="LoginPassword"><value>Parola</value>`:                                     false,
+		"Task<CancellationToken> Al(List<Token> liste) { return x; }":                          false,
+		`<input type="password" name="password" value="">`:                                     false,
+		`<PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.0.1" />`: false,
+		`<PasswordBox x:Name="Password" Width="200" /><TextBlock Text="{Binding Token}" />`:    false,
+	} {
+		if (credentialRule(text) != "") != blocked {
+			t.Errorf("%q: %q", text, credentialRule(text))
+		}
+	}
+	// The project copy uses the same rule.
+	a := folderFixture(t)
+	mustApply(t, os.WriteFile(filepath.Join(a.cwd, "App.props"), []byte("<Project><PropertyGroup><SigningPassword>kedicik99</SigningPassword></PropertyGroup></Project>"), 0600))
+	if _, err := sourceText(a.cwd, "App.props"); err == nil || strings.Contains(err.Error(), "kedicik99") {
+		t.Fatal(err)
+	}
+}
+
+func TestShortAndLongFolderNamesAreTheSame(t *testing.T) {
+	long := filepath.Join(t.TempDir(), "uzun klasor adi burada")
+	mustApply(t, os.MkdirAll(filepath.Join(long, "combined"), 0700))
+	from, err := windows.UTF16PtrFromString(long)
+	mustApply(t, err)
+	buf := make([]uint16, 1024)
+	n, err := windows.GetShortPathName(from, &buf[0], uint32(len(buf)))
+	mustApply(t, err)
+	short := windows.UTF16ToString(buf[:n])
+	if short == long {
+		t.Skip("kısa ad kapalı")
+	}
+	full, err := filepath.EvalSymlinks(long)
+	mustApply(t, err)
+	for _, name := range []string{"combined", "baseline"} { // the second one does not exist
+		drop := dropFolder(filepath.Join(short, name))
+		for _, dir := range []string{short, full, strings.ToUpper(full)} {
+			if got := drop(filepath.Join(dir, name) + `\K.cs(1,1)`); got != `.\K.cs(1,1)` {
+				t.Error(name, got)
+			}
 		}
 	}
 }
