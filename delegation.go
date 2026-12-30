@@ -41,7 +41,9 @@ type delegation struct {
 	Coverage                             *exploreCoverage `json:",omitempty"`
 	MediaProgress                        *mediaProgress   `json:",omitempty"`
 	PatchOnly                            bool
-	Copied, Skipped                      int
+	Copied, Skipped, PriorCut            int
+	Skips                                map[string]skipGroup `json:",omitempty"`
+	Unplanned                            bool                 `json:",omitempty"`
 	FilesRead, Truncated                 []string
 	TestCommand, TestNote                string
 	TestCount                            int
@@ -72,6 +74,12 @@ func delegationTools() []object {
 			"task":       object{"type": "string", "minLength": 1, "maxLength": 6000, "description": "Goal, constraints, acceptance criteria or correction. No secrets. Up to 6000 UTF-8 bytes."},
 			"max_calls":  object{"type": "integer", "minimum": 1, "maximum": maxCallLimit, "description": "Neon model dispatch budget including retries, default 8, also limited by project settings."},
 			"agents":     object{"type": "integer", "minimum": 0, "maximum": 3, "description": "Prefer 0 (default): Orchestrator Neon decides specialist count and which tasks to handle itself. 1–3 fixes count only."}}
+		if name == "neon_delegate" || name == "neon_revise" {
+			fields["task"] = object{"type": "string", "minLength": 1, "maxLength": maxCodeTask, "description": fmt.Sprintf("Goal, constraints, acceptance criteria or correction. No secrets. Up to %d UTF-8 bytes. For more detail, name a project text file (relative path) that workers should read.", maxCodeTask)}
+			if name == "neon_revise" {
+				fields["task"].(object)["description"] = "Correction or follow-up question. No secrets. For code, the correction and the earlier goal share 12000 UTF-8 bytes: aim for at most 10600. prior_goal_truncated_bytes reports any cut of the earlier goal. Questions to consult, explore or media jobs: up to 6000."
+			}
+		}
 		if name == "neon_delegate" {
 			fields["patch_only"] = object{"type": "boolean", "description": "For a non-Git folder only. Work on a temporary filtered text copy, return the patch via neon_task_diff. No changes or branches in the source."}
 		}
@@ -135,7 +143,11 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 	if !requestKey.MatchString(req.RequestID) {
 		return "", errors.New("geçerli istek kimliği gerekli")
 	}
-	if len(task) > 6000 {
+	if req.Mode == "" {
+		if e := codeTaskSize(task); e != nil {
+			return "", e
+		}
+	} else if len(task) > 6000 {
 		return "", errors.New("görev 6000 bayt sınırını aşıyor [task_size]")
 	}
 	if task == "" || strings.ContainsAny(task, "\x00\x1b") {
@@ -169,6 +181,7 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 	var head, source string
 	var records []recordInput
 	var truncated []string
+	var skips map[string]skipGroup
 	if req.Mode != "consult" && len(req.Files) > 0 {
 		return "", errors.New("belge listesi için neon_consult kullanın")
 	}
@@ -198,6 +211,11 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 	}
 	if parent != nil {
 		req.Mode = parent.Mode
+		// A follow-up learns its mode only here. Its question keeps the
+		// smaller limit.
+		if len(task) > 6000 {
+			return "", errors.New("devam sorusu 6000 bayt sınırını aşıyor [task_size]")
+		}
 		source = parent.Source
 	} else {
 		switch req.Mode {
@@ -206,11 +224,11 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 				return "", errors.New("araştırma için URL veya yol yerine genel arama sorusu verin")
 			}
 		case "review":
-			diff, e := a.reviewRequest(req)
+			diff, left, e := a.reviewRequest(req)
 			if e != nil {
 				return "", e
 			}
-			source = string(diff)
+			source, skips = string(diff), left
 		case "explore":
 			if !req.AllowUpload {
 				return "", errors.New("inceleme için allow_upload gerekli")
@@ -338,7 +356,7 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 			return errors.New("otomasyon kapalı veya kuyruk duraklatıldı")
 		}
 		now := time.Now().UnixMilli()
-		job := &delegation{Effort: req.Effort, IncludeUncommitted: req.IncludeUncommitted, AllowedPaths: req.AllowedPaths, Schema: string(req.OutputSchema), Records: records, Paths: req.Paths, PatchOnly: req.PatchOnly, Truncated: truncated, TestCommand: req.TestCommand, Mode: req.Mode, Source: source, Kind: req.Kind, Start: req.Start, Duration: req.Duration, Key: req.RequestID, Fingerprint: hash, Head: head, Limit: limit, Parent: req.ID, Requested: now}
+		job := &delegation{Effort: req.Effort, IncludeUncommitted: req.IncludeUncommitted, AllowedPaths: req.AllowedPaths, Schema: string(req.OutputSchema), Records: records, Paths: req.Paths, PatchOnly: req.PatchOnly, Skips: skips, Truncated: truncated, TestCommand: req.TestCommand, Mode: req.Mode, Source: source, Kind: req.Kind, Start: req.Start, Duration: req.Duration, Key: req.RequestID, Fingerprint: hash, Head: head, Limit: limit, Parent: req.ID, Requested: now}
 		if parent != nil {
 			prior := b.find(req.ID)
 			if prior == nil || prior.Delegate == nil || prior.Phase != "tamamlandı" || prior.Delegate.Fingerprint != parent.Fingerprint {
@@ -364,10 +382,16 @@ func (a *App) acceptDelegation(req toolArgs, launch func(string) error) (string,
 			if job.TestCommand == "" {
 				job.TestCommand = prior.Delegate.TestCommand
 			}
-			task = "Düzeltme isteği: " + task + "\nÖnceki sonucu çalışma alanında hazır bulacaksın. Geçerli hedefi ve diğer doğru değişiklikleri koru. Önceki hedef: " + short(prior.Task, 1200)
-			if len(task) > 6000 {
-				return errors.New("önceki hedefle birlikte 6000 bayt aşıldı. Düzeltmeyi kısaltın")
+			task = "Düzeltme isteği: " + task + "\nÖnceki sonucu çalışma alanında hazır bulacaksın. Geçerli hedefi ve diğer doğru değişiklikleri koru. Önceki hedef: "
+			room := maxCodeTask - len(task)
+			if room < min(1200, len(prior.Task)) {
+				return fmt.Errorf("düzeltme metni önceki hedefle birlikte %d bayt sınırına sığmıyor. En az %d bayt kısaltın", maxCodeTask, min(1200, len(prior.Task))-room)
 			}
+			prev := fitText(prior.Task, room)
+			if prev != prior.Task {
+				job.PriorCut = len(prior.Task) - len(prev)
+			}
+			task += prev
 		}
 		if err := b.makeRoom(); err != nil {
 			return err
@@ -600,6 +624,12 @@ func addDelegationFields(res object, t *taskItem, b *board) {
 	if d.IncludeUncommitted {
 		res["include_uncommitted"] = true
 	}
+	if d.PriorCut > 0 {
+		res["prior_goal_truncated_bytes"] = d.PriorCut
+	}
+	if len(d.Skips) > 0 {
+		res["skipped_by_reason"] = d.Skips
+	}
 	if len(d.AllowedPaths) > 0 {
 		res["allowed_paths"] = d.AllowedPaths
 	}
@@ -774,6 +804,9 @@ func resumableWork(t *taskItem) bool {
 	if d == nil || d.Cancel || d.Resuming || t.Owner != "" || (t.Phase != "başarısız" && t.Phase != "kesildi") {
 		return false
 	}
+	if d.Unplanned && d.Mode == "" && t.BranchOnly {
+		return true
+	}
 	return d.segmentedMedia() || (!d.PatchOnly && t.BranchOnly && d.Mode == "" && (t.WorkersPending || t.Workspace != "" && t.Branch == ""))
 }
 func canResumeDelegation(t *taskItem, b *board) bool {
@@ -801,14 +834,21 @@ func (a *App) resumeDelegation(id, key string, total int, launch func(string) er
 		if !canResumeDelegation(t, b) || len(t.Delegate.ResumeKeys) >= maxCallLimit {
 			return errors.New("sürdürülebilir aşama veya kalan bütçe yok")
 		}
-		if !t.Delegate.segmentedMedia() {
+		if !t.Delegate.segmentedMedia() && !t.Delegate.PatchOnly {
 			head, e := gitText(a.project, "rev-parse", "--verify", "HEAD")
 			if e != nil || head != t.Delegate.Head {
 				return errors.New("Git HEAD değişti")
 			}
 		}
 		d := t.Delegate
-		d.Resuming = true
+		if d.Unplanned {
+			// Nothing was written yet. Plan again as a fresh start, keeping
+			// the spent calls. The flag stays until workers start, so a
+			// failed launch or copy can be resumed as well.
+			t.Phase, t.Error, t.Finished = delegatePending, "", 0
+		} else {
+			d.Resuming = true
+		}
 		d.ResumeKeys = append(d.ResumeKeys, key)
 		d.Requested = time.Now().UnixMilli()
 		b.log(id, "MCP • Kayıtlı aşamadan sürdürülüyor")

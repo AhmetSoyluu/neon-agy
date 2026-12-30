@@ -62,6 +62,20 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 	}
 	var total int64
 	var copied, skipped int
+	skips := map[string]skipGroup{}
+	skip := func(reason, rel string, dir bool) {
+		skipped++
+		name := filepath.ToSlash(rel)
+		if dir {
+			name += "/"
+		}
+		g := skips[reason]
+		g.Count++
+		if len(g.Files) < 10 && reason != "protected" && publicName(name) {
+			g.Files = append(g.Files, name)
+		}
+		skips[reason] = g
+	}
 	e = filepath.WalkDir(source, func(path string, item fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -77,22 +91,45 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 			return errors.New("geçersiz kopya yolu")
 		}
 		if item.IsDir() {
-			if protectedName(rel) || !unredirected(path) || !mapAllowed(filepath.ToSlash(rel)+"/file.txt") {
-				skipped++
+			if protectedName(rel) {
+				skip("protected", rel, true)
+				return filepath.SkipDir
+			}
+			if !unredirected(path) || !mapAllowed(filepath.ToSlash(rel)+"/file.txt") {
+				skip("unsupported", rel, true)
 				return filepath.SkipDir
 			}
 			if _, err := os.Lstat(filepath.Join(path, ".git")); !errors.Is(err, os.ErrNotExist) {
-				skipped++
+				skip("nested_repository", rel, true)
 				return filepath.SkipDir
+			}
+			return nil
+		}
+		if protectedName(rel) {
+			// Programs are blocked like keys, but their names are useful:
+			// a build may need them. Name one unless the rest is protected.
+			ext := strings.ToLower(filepath.Ext(rel))
+			if (ext == ".exe" || ext == ".dll") && !protectedName(rel[:len(rel)-len(ext)]) {
+				skip("binary", rel, false)
+			} else {
+				skip("protected", rel, false)
 			}
 			return nil
 		}
 		if tracked != nil && !tracked[filepath.ToSlash(rel)] {
-			skipped++
+			skip("untracked", rel, false)
 			return nil
 		}
-		if !item.Type().IsRegular() || !mapAllowed(filepath.ToSlash(rel)) || protectedName(rel) || !unredirected(path) {
-			skipped++
+		if !item.Type().IsRegular() || !unredirected(path) {
+			skip("unsupported", rel, false)
+			return nil
+		}
+		if !mapAllowed(filepath.ToSlash(rel)) {
+			if binaryFile(path) {
+				skip("binary", rel, false)
+			} else {
+				skip("unsupported", rel, false)
+			}
 			return nil
 		}
 		f, e := os.Open(path)
@@ -104,8 +141,17 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 		if e != nil {
 			return e
 		}
-		if len(data) > 2<<20 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || credentialRule(string(data)) != "" {
-			skipped++
+		reason := ""
+		switch {
+		case len(data) > 2<<20:
+			reason = "too_large"
+		case !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0:
+			reason = "binary"
+		case credentialRule(string(data)) != "":
+			reason = "secret"
+		}
+		if reason != "" {
+			skip(reason, rel, false)
 			return nil
 		}
 		total += int64(len(data))
@@ -135,7 +181,7 @@ func (a *App) patchOnlyRun(task string, agent swarmAgent, check func(string) err
 	d := *a.flow.delegation
 	d.Head = head
 	a.flow.delegation = &d
-	if e = a.update(a.flow.id, fmt.Sprintf("Geçici kopya • %d dosya", copied), func(t *taskItem) { t.Delegate.Copied = copied; t.Delegate.Skipped = skipped }); e != nil {
+	if e = a.update(a.flow.id, fmt.Sprintf("Geçici kopya • %d dosya", copied), func(t *taskItem) { t.Delegate.Copied, t.Delegate.Skipped, t.Delegate.Skips = copied, skipped, skips }); e != nil {
 		return e
 	}
 	defer os.Remove(a.stepFile(a.flow.id))
@@ -172,4 +218,34 @@ func (a *App) saveStandalonePatch(patch []byte, files []string) error {
 		return err
 	}
 	return nil
+}
+
+// Tell the caller which inputs the temporary copy lacks. A build that needs
+// a skipped file can then be tested in the real project instead.
+type skipGroup struct {
+	Count int      `json:"count"`
+	Files []string `json:"files,omitempty"`
+}
+
+func publicName(name string) bool {
+	if len(name) > 300 || !utf8.ValidString(name) || credentialRule(name) != "" || emailRE.MatchString(name) {
+		return false
+	}
+	// A long path is not a long token. Check its parts.
+	for part := range strings.SplitSeq(name, "/") {
+		if hasSecret(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func binaryFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f, 8192))
+	return err == nil && bytes.IndexByte(head, 0) >= 0
 }

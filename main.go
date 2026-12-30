@@ -341,7 +341,7 @@ const helpText = `
   NEON    /    Antigravity CLI
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
-  neon bekle PROJE KİMLİK...  İşler bitince kısa JSON döndür
+  neon bekle PROJE KİMLİK...  İşler bitince kısa JSON döndür (kod 0 tümü, 3 bir kısmı, 1 hiçbiri başarılı)
   neon gece --bitis 09:00 [--butce 24] [--kuru] [--surdur | "Görev"]
   neon gece rapor             Son gece çalışmasının şifreli proje raporu
   neon don [--ac|--gorevler]   Bekleyen konuşmaları veya yarım işleri seçerek sürdür

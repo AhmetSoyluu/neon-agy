@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,7 +23,7 @@ type verification struct {
 var safeTestArg = regexp.MustCompile("^[a-zA-Z0-9._/=-]+$")
 
 func explicitTest(command string) ([]string, error) {
-	invalid := errors.New("test_command desteklenen bir test komutu olmalı, örneğin python -m unittest, python -m pytest -q, go test ./..., npm test veya node --test")
+	invalid := errors.New("test_command desteklenen bir test komutu olmalı, örneğin python -m unittest, python -m pytest -q, go test ./..., npm test, node --test, cargo test veya dotnet test (dotnet test için yalnız --nologo eklenebilir)")
 	v := strings.Fields(command)
 	if len(v) == 0 || len(command) > 512 || strings.ContainsAny(command, "\r\n") {
 		return nil, invalid
@@ -173,6 +176,9 @@ func testCommands(dir, profile, explicit string) ([]checkCmd, error) {
 }
 
 func verifyCommands(dir, profile, explicit string) (verification, error) {
+	return verifyCommandsWith(dir, profile, explicit, false, nil)
+}
+func verifyCommandsWith(dir, profile, explicit string, leftOut bool, baseline func(checkCmd) (*dotnetLog, string)) (verification, error) {
 	result := verification{state: "not_found", commands: []string{}}
 	cmds, e := testCommands(dir, profile, explicit)
 	if e != nil {
@@ -191,7 +197,17 @@ func verifyCommands(dir, profile, explicit string) (verification, error) {
 		name := strings.Join(cmd.Argv, " ")
 		result.commands = append(result.commands, name)
 		var tail tailLog
-		err := runCheckList([]checkCmd{cmd}, &tail)
+		var build dotnetLog
+		var out io.Writer = &tail
+		dotnet := strings.HasPrefix(name, "dotnet test")
+		if dotnet {
+			out = &build
+		}
+		err := runCheckList([]checkCmd{cmd}, out)
+		if dotnet {
+			build.flush()
+			tail = build.tail
+		}
 		log := string(tail)
 		unittest := strings.Contains(name, " -m unittest")
 		pytest := strings.Contains(name, " -m pytest")
@@ -209,7 +225,29 @@ func verifyCommands(dir, profile, explicit string) (verification, error) {
 			result.note = "Test aracı veya bağımlılık eksik. Testler doğrulanmadı."
 			continue
 		}
+		if err != nil && dotnet && !errors.Is(err, context.Canceled) {
+			var again func() (*dotnetLog, string)
+			if baseline != nil {
+				again = func() (*dotnetLog, string) { return baseline(cmd) }
+			}
+			build.timedOut = errors.Is(err, errCheckTimeout)
+			if note := build.setupProblem(dir, leftOut, again); note != "" {
+				result.state = "env_error"
+				result.note = note
+				continue
+			}
+			// Exit code 8 means "no tests". A test process that crashed early
+			// prints the same summary with another code.
+			var exit *exec.ExitError
+			if build.empty && !build.failed && len(build.errors) == 0 && errors.As(err, &exit) && exit.ExitCode() == 8 {
+				noTests = true
+				continue
+			}
+		}
 		count := countedTests(runCount, log) + countedTests(pytestCount, log) + countedTests(tapCount, log)
+		if dotnet {
+			count += build.tests()
+		}
 		result.count += count
 		if (strings.HasPrefix(name, "node --test") && strings.Contains(log, "# tests 0")) || (unittest && strings.Contains(log, "Ran 0 tests")) || (pytest && strings.Contains(log, "no tests ran")) || strings.Contains(log, "[no test files]") && !strings.Contains(log, "ok  ") {
 			noTests = true
@@ -217,9 +255,11 @@ func verifyCommands(dir, profile, explicit string) (verification, error) {
 		}
 		if err != nil {
 			result.state = "failed"
-			return result, fmt.Errorf("%w %s", err, log)
+			// Relative paths are enough for a repair. A long folder name would
+			// look like a key and hide the error line.
+			return result, fmt.Errorf("%w %s", err, strings.ReplaceAll(log, filepath.Clean(dir), "."))
 		}
-		if (unittest || pytest) && count == 0 {
+		if (unittest || pytest || dotnet) && count == 0 {
 			noTests = true
 			continue
 		}
@@ -241,8 +281,31 @@ func verifyCommands(dir, profile, explicit string) (verification, error) {
 }
 
 func (a *App) delegatedChecks(profile string) func(string) error {
+	seen := map[string]*dotnetLog{}
 	return func(dir string) error {
-		outcome, err := verifyCommands(dir, profile, a.flow.delegation.TestCommand)
+		var before map[string]bool
+		leftOut := false
+		if a.flow.delegation.PatchOnly {
+			err := ignoreDotnetOutput(dir)
+			if err == nil {
+				before, err = untrackedFiles(dir)
+			}
+			if err != nil {
+				return err
+			}
+			// With nothing left out, a compile error is the code's own.
+			if t, e := a.view(); e == nil {
+				if item := t.find(a.flow.id); item != nil && item.Delegate != nil && item.Delegate.Skipped > 0 {
+					leftOut = true
+				}
+			}
+		}
+		outcome, err := verifyCommandsWith(dir, profile, a.flow.delegation.TestCommand, leftOut, a.dotnetBaseline(dir, seen))
+		if before != nil && slices.ContainsFunc(outcome.commands, func(c string) bool { return strings.HasPrefix(c, "dotnet ") }) {
+			if e := ignoreNewFiles(dir, before); e != nil {
+				return e
+			}
+		}
 		a.flow.checkState = outcome.state
 		e := a.update(a.flow.id, "", func(t *taskItem) {
 			d := t.Delegate

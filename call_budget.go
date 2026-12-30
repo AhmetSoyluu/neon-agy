@@ -71,6 +71,9 @@ func (a *App) invokeAgent(agent swarmAgent, role, task string) (string, error) {
 	if agent == nil {
 		return "", errors.New("model bağlantısı yok")
 	}
+	if err := checkPromptSize(task); err != nil {
+		return "", err
+	}
 	if err := a.reserveCall(role); err != nil {
 		return "", err
 	}

@@ -58,6 +58,9 @@ func (a *App) startSteps(plan *workerPlan, parent string, rows []specialistRun) 
 		t.Agents = len(rows)
 		t.Specialists = rows
 		t.WorkersPending = true
+		if t.Delegate != nil {
+			t.Delegate.Unplanned = false
+		}
 		t.WorkerDir = filepath.Base(parent)
 	})
 }
@@ -144,6 +147,17 @@ func (a *App) saveWorker(plan *workerPlan, i int, role string, r *swarmResult) e
 
 const workerInstruction = "Yalnız bu çalışma kopyasında verilen bölümü uygula. Dosyalar için yalnız read_file, view_file ve yerleşik dosya düzenleme araçlarını kullan. Komut çalıştırma, run_command kullanma. Başka klasöre yazma. Git komutu, ağ, dağıtım, paket indirme veya dış işlem yapma. Sonucu kısaca bildir.\n"
 
+func (a *App) workerPrompt(role, part string) string {
+	task := part + a.taskContext(part)
+	if a.delegated() && len(a.flow.delegation.AllowedPaths) > 0 {
+		task += "\nOnly change files matching these allowed project paths: " + strings.Join(a.flow.delegation.AllowedPaths, ", ")
+	}
+	if a.flow != nil {
+		task = "Uzmanlık: " + role + ". " + task
+	}
+	return workerInstruction + task
+}
+
 func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string, create func(string) (string, error), agent swarmAgent) ([]swarmResult, error) {
 	count := len(plan.Tasks)
 	roles := workerRoles(count)
@@ -212,18 +226,12 @@ func (a *App) runSpecialists(plan *workerPlan, parent string, scopes [][]string,
 		if len(scopes) == count {
 			worker.allowedScope = scopes[i]
 		}
-		task := plan.Tasks[i] + a.taskContext(plan.Tasks[i])
-		if a.delegated() && len(a.flow.delegation.AllowedPaths) > 0 {
-			task += "\nOnly change files matching these allowed project paths: " + strings.Join(a.flow.delegation.AllowedPaths, ", ")
-		}
-		if a.flow != nil {
-			task = "Uzmanlık: " + roles[i] + ". " + task
-		}
+		prompt := a.workerPrompt(roles[i], plan.Tasks[i])
 		wg.Go(func() {
 			r := &results[i]
 			started := time.Now()
 			fmt.Fprintf(os.Stderr, "  Neon • Ajan %d başladı\n", i+1)
-			r.answer, r.err = worker.invokeAgent(agent, "swarm", workerInstruction+task)
+			r.answer, r.err = worker.invokeAgent(agent, "swarm", prompt)
 			r.durationMs = time.Since(started).Milliseconds()
 			done <- i
 		})

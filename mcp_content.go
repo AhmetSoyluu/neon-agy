@@ -45,6 +45,33 @@ const plainText = `(?:'\pL+(?: [\pL.,?!’-]+)+'|"\pL+(?:['’]\pL+)?(?: [\pL.,?
 
 var plainKeyText = regexp.MustCompile(`^[ \t]*:[ \t]*(?:\[[ \t]*` + plainText + `,[ \t]*` + plainText + `|\{[ \t]*[\pL_]+[ \t]*:[ \t]*` + plainText + `,[ \t]*[\pL_]+\([\pL_, \t]*\)[ \t]*\{)`)
 
+// Python and typed parameters: a known type name, or a whole line that only
+// stores the result of a call. The type list is closed on purpose.
+var codeTyped = regexp.MustCompile(`^[ \t]*:[ \t]*(?:str|int|float|bool|bytes|object|Any|string|number|boolean)(?:[ \t]*\|[ \t]*(?:None|null|undefined))?[ \t]*(?:[,)]|=[ \t]*(?:None|null)[ \t]*[,)]|\r?\n|$)`)
+var codeResult = regexp.MustCompile(`^[ \t]+=[ \t]+` + codeName + `\((?:[\pL_][\pL_.]*(?:\([\pL_., \t]*\))?(?:,[ \t]*[\pL_][\pL_.]*)*)?\)[ \t]*(?:\r?\n|$)`)
+var codeNextLine = regexp.MustCompile("^(?:[\\pL_$@})\\]]|```|\"[ \t]*[,}\\]])")
+var codeWordOperator = regexp.MustCompile(`(?i)^(?:or|and|xor)\b`)
+var codeLineStart = regexp.MustCompile(`^[+-]?[ \t]*$`)
+
+// A statement can go on in the next line: a method chain, "|| 'value'" or
+// "= 'value'". Accept only a next line that clearly starts something new.
+func statementEnds(text string, at int) bool {
+	if at < len(text) && text[at-1] != '\n' {
+		return false // cut by the search window
+	}
+	for line := range strings.SplitSeq(text[at:], "\n") {
+		if line != "" && strings.ContainsRune("+- ", rune(line[0])) {
+			line = line[1:] // diff marker
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, `\ No newline`) {
+			continue
+		}
+		return codeNextLine.MatchString(line) && !codeWordOperator.MatchString(line)
+	}
+	return true
+}
+
 func codeAssignment(text string, start, end int) bool {
 	name := strings.ToLower(text[start:end])
 	if name != "anahtar" && name != "token" {
@@ -56,6 +83,12 @@ func codeAssignment(text string, start, end int) bool {
 	}
 	after := text[end:min(len(text), end+400)]
 	if codeCompared.MatchString(after) || codeShortDeclared.MatchString(after) {
+		return true
+	}
+	if m := codeTyped.FindStringIndex(after); m != nil && (strings.ContainsRune(",)", rune(after[m[1]-1])) || statementEnds(text, end+m[1])) {
+		return true
+	}
+	if m := codeResult.FindStringIndex(after); m != nil && codeLineStart.MatchString(before) && statementEnds(text, end+m[1]) {
 		return true
 	}
 	if codeAssigned.MatchString(after) && (codeDeclared.MatchString(before) || name == "anahtar" && codeMember.MatchString(before)) {

@@ -53,6 +53,7 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 		if ready || !brief && !time.Now().Before(deadline) {
 			rows := make([]object, 0, len(ids))
 			success := true
+			succeeded, failed := []string{}, []string{}
 			for _, id := range ids {
 				data, e := a.waitContext(ctx, id, 0, compact)
 				if e != nil {
@@ -62,8 +63,13 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 				if e = json.Unmarshal([]byte(data), &row); e != nil {
 					return "", false, e
 				}
-				if row["done"] == true && row["success"] != true {
-					success = false
+				if row["done"] == true {
+					if row["success"] == true {
+						succeeded = append(succeeded, id)
+					} else {
+						success = false
+						failed = append(failed, id)
+					}
 				}
 				if brief {
 					slim := object{}
@@ -76,7 +82,7 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 				}
 				rows = append(rows, row)
 			}
-			data, e := json.Marshal(object{"done": ready, "until": until, "results": rows})
+			data, e := json.Marshal(object{"done": ready, "until": until, "succeeded": succeeded, "failed": failed, "results": rows})
 			return string(data), ready && success, e
 		}
 		delay := 500 * time.Millisecond
@@ -105,6 +111,11 @@ func (a *App) waitCommand(args []string) error {
 	}
 	fmt.Fprintln(os.Stdout, out)
 	if !ok {
+		// 1: every job failed, 3: some succeeded. Both lists are in the JSON.
+		var sum struct{ Succeeded []string }
+		if json.Unmarshal([]byte(out), &sum) == nil && len(sum.Succeeded) > 0 {
+			return mediaExit(3)
+		}
 		return mediaExit(1)
 	}
 	return nil

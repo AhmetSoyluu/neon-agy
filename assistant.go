@@ -202,8 +202,22 @@ func (a *App) assist(t *taskItem, agent swarmAgent) error {
 	case "review":
 		ok := true
 		summary = "İzlenen değişiklik yok"
+		missed := d.Skips["unsafe_content"].Count
 		if d.Source != "" {
-			ok, summary, err = a.review(a.project, t.Task, []byte(d.Source), agent)
+			question := t.Task
+			if missed > 0 {
+				question += fmt.Sprintf("\n\nNot: Değişen %d dosya güvenle okunamadığı için bu yamada yok.", missed)
+			}
+			ok, summary, err = a.review(a.project, question, []byte(d.Source), agent)
+		}
+		if missed > 0 {
+			// A change nobody looked at cannot be approved.
+			ok = false
+			note := fmt.Sprintf("Değişen %d dosya incelenemedi, bu yüzden onay verilmedi. skipped_by_reason alanına bakın.", missed)
+			if d.Source != "" {
+				note += " İncelenen bölüm: " + summary
+			}
+			summary = note
 		}
 		if err == nil {
 			data, _ := json.Marshal(object{"approved": ok, "report": summary})

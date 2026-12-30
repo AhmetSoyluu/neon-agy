@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -272,9 +273,13 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 	tasks = append([]string(nil), tasks...)
 	goal := tasks[0]
 	branchMode := a.branchMode || (a.flow != nil && a.flow.branch)
+	limit := 6000
+	if a.delegated() {
+		limit = maxCodeTask
+	}
 	for _, task := range tasks {
-		if strings.TrimSpace(task) == "" || len(task) > 6000 {
-			return errors.New("geçersiz görev uzunluğu")
+		if strings.TrimSpace(task) == "" || len(task) > limit {
+			return fmt.Errorf("görev metni %d bayt, 1–%d olmalı", len(task), limit)
 		}
 	}
 	var job *workerPlan
@@ -374,6 +379,9 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 				return err
 			}
 		}
+		if err = a.markPlanning(); err != nil {
+			return err
+		}
 		planner := *a
 		planner.cwd = combined
 		if seed != base {
@@ -398,54 +406,20 @@ func (a *App) swarmWithAgents(tasks []string, want int, agent swarmAgent, check 
 		if a.delegated() {
 			planPrompt += "Sen Orchestrator Neon yöneticisisin. Hangi bölümü kendin yazacağına, hangisini uzmanlara vereceğine karar ver. Her görev için aynı sırada models dizisinde karmaşık ve kritik işleri kendin yapmak için neon, bağımsız uygulama ve testler için helium seç. "
 		}
-		planPrompt += "Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. tasks dizisinin yanında her görevle aynı sırada çakışmayan göreli dosya veya klasör listelerini içeren files dizisi döndür.\nDosya haritası (veri): " + inventory.plannerInventory() + "\nİstek: " + tasks[0]
-		answer, e := planner.invokeAgent(agent, "plan", planPrompt+a.taskContext(tasks[0]))
-		if e != nil {
-			return e
-		}
-		var plan struct {
-			Tasks  []string
-			Files  [][]string
-			Models []string
-		}
-		if json.Unmarshal([]byte(singleDocument(answer)), &plan) != nil || len(plan.Tasks) < 1 || len(plan.Tasks) > slots || (want > 0 && len(plan.Tasks) != want) {
-			return errors.New("plan doğrulanamadı")
-		}
-		if a.delegated() {
-			if len(plan.Models) != len(plan.Tasks) || len(plan.Files) != len(plan.Tasks) {
-				return errors.New("model veya dosya görevlendirmesi eksik")
-			}
-			for _, kind := range plan.Models {
-				switch kind {
-				case "neon":
-					models = append(models, neonBoss)
-				case "helium":
-					models = append(models, heliumWorker)
-				default:
-					return errors.New("bilinmeyen uzman")
-				}
-			}
-		}
-		cleanScopes, scopeDigests, e = validatePlanScopes(len(plan.Tasks), plan.Files)
-		if e != nil {
-			return e
-		}
+		planPrompt += "Her görevde ortak arayüzleri ve sahip olduğu dosyaları belirt. Dosyaları çakıştırma. tasks dizisinin yanında her görevle aynı sırada çakışmayan göreli dosya veya klasör listelerini içeren files dizisi döndür. " +
+			fmt.Sprintf("Özgün istek her uzmana ayrıca eksiksiz verilir, onu tekrarlama. Her görev metnini kısa tut, en çok %d bayt hedefle.", planPartAim) + "\nDosya haritası (veri): " + inventory.plannerInventory() + "\nİstek: " + tasks[0]
 		original := tasks[0]
+		plan, e := planner.requestPlan(agent, planPrompt+a.taskContext(original), want, func(p *codePlan) error {
+			return a.assignParts(p, original)
+		})
+		if e != nil {
+			return e
+		}
+		models, cleanScopes, scopeDigests = plan.Models, plan.scopes, plan.digests
 		tasks = plan.Tasks
-		for _, v := range tasks {
-			if strings.TrimSpace(v) == "" || len(v) > 3000 {
-				return errors.New("ajan görevi boş veya fazla uzun")
-			}
-		}
-		for i := range tasks {
-			tasks[i] = "Ortak hedef: " + original + "\nSenin bölümün: " + tasks[i]
-			if len(cleanScopes) == len(tasks) && len(cleanScopes[i]) > 0 {
-				tasks[i] += "\nİzinli dosya kapsamın: " + strings.Join(cleanScopes[i], ", ")
-			}
-		}
 		changed, e := gitText(planner.cwd, "status", "--porcelain")
 		if e != nil || changed != "" {
-			return errors.New("planlama sırasında dosya değişti")
+			return errPlanTree
 		}
 	}
 	if job == nil {
@@ -651,7 +625,7 @@ func detectChecksWithProfile(dir, profile string, lookPath func(string) (string,
 					continue
 				}
 				ext := strings.ToLower(filepath.Ext(e.Name()))
-				if ext == ".sln" || ext == ".csproj" {
+				if slices.Contains([]string{".sln", ".slnx", ".csproj", ".fsproj", ".vbproj"}, ext) {
 					commands = append(commands, checkCmd{Dir: d, Argv: []string{"dotnet", "test", "--nologo"}})
 					break
 				}
@@ -698,22 +672,31 @@ func runChecksFor(dir, profile string, out io.Writer) error {
 	}
 	return runCheckList(commands, out)
 }
+
+var checkTimeout = 5 * time.Minute
+var errCheckTimeout = errors.New("test süresi doldu")
+
 func runCheckList(commands []checkCmd, out io.Writer) error {
 	if len(commands) == 0 {
 		fmt.Println("  Neon • Test komutu bulunamadı. Git yaması ve biçim kontrol edildi.")
 	}
 	for _, chk := range commands {
 		fmt.Println("  Neon •", strings.Join(chk.Argv, " "))
-		ctx, cancel := context.WithTimeout(lifetime, 5*time.Minute)
+		ctx, cancel := context.WithTimeout(lifetime, checkTimeout)
 		cmd := exec.CommandContext(ctx, chk.Argv[0], chk.Argv[1:]...)
 		cmd.Dir = chk.Dir
-		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0", "PYTHONDONTWRITEBYTECODE=1")
+		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0", "PYTHONDONTWRITEBYTECODE=1",
+			"DOTNET_CLI_UI_LANGUAGE=en", "DOTNET_NOLOGO=1", "MSBUILDDISABLENODEREUSE=1", "UseSharedCompilation=false")
 		cmd.Stdout, cmd.Stderr = out, out
 		e := cmd.Start()
 		if e == nil {
 			release := trackWorker(ctx, cmd)
 			e = cmd.Wait()
 			release()
+		}
+		// A killed process only says "exit status 1".
+		if e != nil && ctx.Err() == context.DeadlineExceeded && lifetime.Err() == nil {
+			e = fmt.Errorf("%w (%s): %w", errCheckTimeout, checkTimeout, e)
 		}
 		cancel()
 		if e != nil {

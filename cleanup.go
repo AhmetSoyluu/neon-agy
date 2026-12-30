@@ -147,7 +147,7 @@ func removableSwarm(parent, commonDir string, discardEdits bool) ([]string, bool
 	var dirs []string
 	for _, entry := range entries {
 		switch entry.Name() {
-		case "combined", "agent-1", "agent-2", "agent-3":
+		case "combined", "baseline", "agent-1", "agent-2", "agent-3":
 		default:
 			return nil, false
 		}

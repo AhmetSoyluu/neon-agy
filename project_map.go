@@ -76,7 +76,8 @@ func mapAllowed(name string) bool {
 		}
 	}
 	switch strings.ToLower(path.Ext(name)) {
-	case ".go", ".mod", ".sum", ".rs", ".toml", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".html", ".htm", ".css", ".scss", ".vue", ".svelte", ".json", ".md", ".txt", ".yml", ".yaml", ".java", ".kt", ".c", ".h", ".hpp", ".cpp", ".cs", ".rb", ".php", ".xml", ".sql", ".ps1", ".sh", ".swift", ".dart", ".bat", ".gradle", ".proto", ".graphql":
+	case ".go", ".mod", ".sum", ".rs", ".toml", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".html", ".htm", ".css", ".scss", ".vue", ".svelte", ".json", ".md", ".txt", ".yml", ".yaml", ".java", ".kt", ".c", ".h", ".hpp", ".cpp", ".cs", ".rb", ".php", ".xml", ".sql", ".ps1", ".sh", ".swift", ".dart", ".bat", ".gradle", ".proto", ".graphql",
+		".csproj", ".fsproj", ".vbproj", ".fs", ".vb", ".sln", ".slnx", ".props", ".targets", ".xaml", ".axaml", ".razor", ".cshtml", ".resx", ".manifest":
 		return true
 	}
 	switch strings.ToLower(path.Base(name)) {
