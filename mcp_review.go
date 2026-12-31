@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -191,6 +193,107 @@ func sameFile(x, y string) bool {
 	return sums[0] == sums[1]
 }
 
+// Folders with a dot are not read. These often hold code that runs, so a
+// change in them must not stay unnoticed. Other caches and build output are
+// only listed. A folder left out for its long or unusual name is compared too.
+func runsFrom(folder string) bool {
+	base := strings.ToLower(path.Base(strings.TrimSuffix(folder, "/")))
+	if !strings.HasPrefix(base, ".") {
+		return !generatedFolder(base)
+	}
+	switch base {
+	case ".github", ".gitlab", ".gitea", ".forgejo", ".circleci", ".buildkite", ".azuredevops", ".husky", ".githooks", ".vscode", ".devcontainer", ".config", ".claude", ".cursor":
+		return true
+	}
+	return false
+}
+
+// hiddenFiles limits the comparison of such folders. They are small.
+type hiddenFiles struct {
+	count int
+	size  int64
+}
+
+// compare returns the reason to report for a folder that is not read, or ""
+// when both sides hold the same files.
+func (h *hiddenFiles) compare(roots []string, folder string, set pathSet) string {
+	files, found, left := map[string]bool{}, 0, false
+	for _, root := range roots {
+		top := filepath.Join(root, filepath.FromSlash(folder))
+		if _, err := os.Lstat(top); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		found++
+		err := errors.New("redirected")
+		if unredirected(top) {
+			err = filepath.WalkDir(top, func(p string, f fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if f.IsDir() {
+					// An action may bring its node_modules along, so only
+					// Git's own data is left out.
+					if strings.EqualFold(f.Name(), ".git") {
+						left = true
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				// A link may lead to any file, so it always counts.
+				rel, err := filepath.Rel(root, p)
+				if err == nil && (!f.Type().IsRegular() || set.matches(filepath.ToSlash(rel))) {
+					files[rel] = true
+				}
+				return err
+			})
+		}
+		if err != nil {
+			if len(set) > 0 && !set.matches(strings.TrimSuffix(folder, "/")) {
+				return "folder_not_compared"
+			}
+			return "folder_unreadable"
+		}
+	}
+	if found == 0 {
+		return "folder_unreadable"
+	}
+	reason := ""
+	if left {
+		reason = "folder_not_compared"
+	}
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		x, y := filepath.Join(roots[0], rel), filepath.Join(roots[1], rel)
+		if st, err := os.Lstat(x); err == nil {
+			h.size += st.Size()
+		}
+		if h.count++; h.count > 1000 || h.size > 256<<20 {
+			return "not_compared"
+		}
+		switch {
+		case sameFile(x, y):
+		case onlyBinary(x, y):
+			reason = cmp.Or(reason, "binary")
+		default:
+			return "folder_changed"
+		}
+	}
+	return reason
+}
+
+// onlyBinary reports a change between two pictures or other binary files.
+func onlyBinary(x, y string) bool {
+	found := false
+	for _, p := range []string{x, y} {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if found = true; !unredirected(p) || unreadReason(p) != "binary" {
+			return false
+		}
+	}
+	return found
+}
+
 func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[string]skipGroup, error) {
 	dir, e := os.MkdirTemp("", "Neon-review-")
 	if e != nil {
@@ -198,7 +301,7 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 	}
 	defer os.RemoveAll(dir)
 	total, count := 0, 0
-	unsafe, left, folders := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	unsafe, left, folders, links := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var roots []string
 	// Keep the folder names, so that a finding names a file of the project.
 	sides := []string{"before", "after"}
@@ -241,6 +344,9 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 				return nil
 			}
 			if !set.matches(name) {
+				if !f.Type().IsRegular() { // a link, perhaps to a wanted folder
+					links[filepath.ToSlash(name)] = true
+				}
 				return nil
 			}
 			if !mapAllowed(filepath.ToSlash(name)) || protectedName(name) {
@@ -280,7 +386,12 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 				return nil, nil, e
 			}
 		}
-		if !sameFile(filepath.Join(roots[0], name), filepath.Join(roots[1], name)) {
+		x, y := filepath.Join(roots[0], name), filepath.Join(roots[1], name)
+		switch {
+		case sameFile(x, y):
+		case onlyBinary(x, y):
+			noteSkip(skips, "binary", name)
+		default:
 			noteSkip(skips, "unsafe_content", name)
 		}
 	}
@@ -296,17 +407,37 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 		case sameFile(x, y):
 		case protectedName(name):
 			noteSkip(skips, "protected", name)
-		case binaryFile(x) || binaryFile(y):
+		case onlyBinary(x, y):
 			noteSkip(skips, "binary", name)
 		default:
 			noteSkip(skips, "unsupported", name)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(links)) {
+		// It may lead to a wanted folder. One that did not change matters less.
+		reason := "folder_unreadable"
+		x, e := os.Readlink(filepath.Join(roots[0], name))
+		y, e2 := os.Readlink(filepath.Join(roots[1], name))
+		if e == nil && e2 == nil && x == y {
+			reason = "folder_not_compared"
+		}
+		if protectedName(name) {
+			name = ""
+		}
+		noteSkip(skips, reason, name)
+	}
+	var hidden hiddenFiles
 	for _, name := range slices.Sorted(maps.Keys(folders)) {
+		reason := "folder_not_compared"
+		if runsFrom(name) {
+			if reason = hidden.compare(roots, name, set); reason == "" {
+				continue
+			}
+		}
 		if protectedName(name) {
 			name = "" // counted, not named
 		}
-		noteSkip(skips, "folder_not_compared", name)
+		noteSkip(skips, reason, name)
 	}
 	ctx, cancel := context.WithTimeout(lifetime, 40*time.Second)
 	defer cancel()

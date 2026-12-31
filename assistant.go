@@ -181,7 +181,7 @@ func (a *App) assist(t *taskItem, agent swarmAgent) error {
 		if d.Source != "" {
 			goal := t.Task
 			if n := unread(d.Skips); n > 0 {
-				goal += fmt.Sprintf("\n\nNot: Değişen %d dosya güvenle okunamadığı için bu yamada yok.", n)
+				goal += fmt.Sprintf("\n\nNot: Değişen %d dosya veya klasör güvenle okunamadığı için bu yamada yok.", n)
 			}
 			result, err = a.reviewAll(goal, []byte(d.Source), agent)
 		}

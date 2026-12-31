@@ -730,8 +730,8 @@ func TestFolderReviewNeverApprovesUnreadChange(t *testing.T) {
 		reviews       int
 		want          string
 	}{
-		{"only unsafe", map[string]string{"F.resx": "<value>ok</value>\n"}, map[string]string{"F.resx": secret}, "null", 0, "1 dosya incelenemedi"},
-		{"added unsafe", map[string]string{"a.txt": "x\n"}, map[string]string{"a.txt": "y\n", "F.resx": secret}, "null", 1, "1 dosya incelenemedi"},
+		{"only unsafe", map[string]string{"F.resx": "<value>ok</value>\n"}, map[string]string{"F.resx": secret}, "null", 0, "1 dosya veya klasör incelenemedi"},
+		{"added unsafe", map[string]string{"a.txt": "x\n"}, map[string]string{"a.txt": "y\n", "F.resx": secret}, "null", 1, "1 dosya veya klasör incelenemedi"},
 		{"same unsafe", map[string]string{"a.txt": "x\n", "F.resx": secret}, map[string]string{"a.txt": "y\n", "F.resx": secret}, "true", 1, "ok"},
 		{"emptied", map[string]string{"auth.go": "package auth\n", "e.py": ""}, map[string]string{"auth.go": "", "e.py": ""}, "true", 1, "ok"},
 	} {
@@ -754,7 +754,7 @@ func TestFolderReviewNeverApprovesUnreadChange(t *testing.T) {
 			if tc.name == "emptied" && !strings.Contains(r.reviews[0], "-package auth") {
 				t.Fatal(r.reviews[0])
 			}
-			if tc.name == "added unsafe" && !strings.Contains(r.reviews[0], "1 dosya güvenle okunamadığı") {
+			if tc.name == "added unsafe" && !strings.Contains(r.reviews[0], "1 dosya veya klasör güvenle okunamadığı") {
 				t.Fatal("reviewer not told")
 			}
 		})

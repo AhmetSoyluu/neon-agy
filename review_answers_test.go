@@ -273,6 +273,158 @@ func TestFolderReviewDoesNotNameProtectedFolders(t *testing.T) {
 	}
 }
 
+// Code in a folder such as .github that nobody read withdraws an approval.
+// Pictures, caches and build output are only listed.
+func TestFolderReviewCountsHiddenCode(t *testing.T) {
+	a := folderFixture(t)
+	look := func(paths ...string) (map[string]skipGroup, int) {
+		t.Helper()
+		set, err := compilePaths(paths)
+		mustApply(t, err)
+		_, skips, err := a.compareFolders("eski", "yeni", set)
+		mustApply(t, err)
+		return skips, unread(skips)
+	}
+	reset := func() {
+		t.Helper()
+		for _, side := range []string{"eski", "yeni"} {
+			mustApply(t, os.RemoveAll(filepath.Join(a.cwd, side)))
+			put(t, a.cwd, side+"/a.txt", side+"\n")
+			put(t, a.cwd, side+"/.github/workflows/ci.yml", "on: push\n")
+			put(t, a.cwd, side+"/.parcel-cache/data.mdb", side)
+			put(t, a.cwd, side+"/bin/x.dll", side)
+		}
+	}
+	for _, c := range []struct {
+		name, body string
+		paths      []string
+		want       int
+		reason     string
+	}{
+		{"", "", nil, 0, "folder_not_compared"},
+		{".github/workflows/ci.yml", "on: push\nrun: x\n", nil, 1, "folder_changed"},
+		{".github/workflows/ci.yml", "", nil, 1, "folder_changed"},
+		{".github/workflows/ci.yml", "x\n", []string{"a.txt"}, 0, "folder_not_compared"},
+		{".github/actions/build/action.yml", "run: x\n", nil, 1, "folder_changed"},
+		{".husky/bin/x.sh", "x\n", nil, 1, "folder_changed"},
+		{".github/assets/ekran.png", "\x89PNG\r\n\x1a\n\x00\x00", nil, 0, "binary"},
+		{strings.Repeat("uzun-klasor-adi/", 15) + "a.js", "x\n", nil, 1, "folder_changed"},
+		{".github/actions/a/node_modules/x.js", "x\n", nil, 1, "folder_changed"},
+		{".github/.git/x", "x\n", nil, 0, "folder_not_compared"},
+	} {
+		reset()
+		if c.name != "" && c.body == "" {
+			mustApply(t, os.Remove(filepath.Join(a.cwd, "yeni", c.name)))
+		} else if c.name != "" {
+			put(t, a.cwd, "yeni/"+c.name, c.body)
+		}
+		if skips, n := look(c.paths...); n != c.want || skips[c.reason].Count == 0 {
+			t.Errorf("%s %v: %d %v", c.name, c.paths, n, skips)
+		}
+	}
+	reset()
+	for i := range 1001 {
+		for _, side := range []string{"eski", "yeni"} {
+			put(t, a.cwd, fmt.Sprintf("%s/.vscode/%d.txt", side, i), "x")
+		}
+	}
+	if skips, n := look(); n != 1 || skips["not_compared"].Count != 1 {
+		t.Error("a folder over the limit was not counted", skips)
+	}
+}
+
+// A link outside the asked paths may still lead to the wanted files.
+func TestFolderReviewReportsLinkedFolders(t *testing.T) {
+	a := folderFixture(t)
+	put(t, a.cwd, "dis/a.js", "x\n")
+	for _, side := range []string{"eski", "yeni"} {
+		put(t, a.cwd, side+"/a.txt", side+"\n")
+		mustApply(t, ensureJunction(filepath.Join(a.cwd, "dis"), filepath.Join(a.cwd, side, "ayni")))
+	}
+	set, err := compilePaths([]string{"src/a.js"})
+	mustApply(t, err)
+	look := func(want int) {
+		t.Helper()
+		_, skips, err := a.compareFolders("eski", "yeni", set)
+		mustApply(t, err)
+		if unread(skips) != want || skips["folder_not_compared"].Count != 1 {
+			t.Fatal(want, skips)
+		}
+	}
+	look(0)
+	mustApply(t, ensureJunction(filepath.Join(a.cwd, "dis"), filepath.Join(a.cwd, "yeni", "src")))
+	look(1)
+}
+
+func TestLargeNewPictureDoesNotWithdrawTheApproval(t *testing.T) {
+	a := reviewFixture(t)
+	put(t, a.cwd, "buyuk.png", "\x89PNG\r\n\x1a\n\x00\x00"+strings.Repeat("\x00\x01\xfe", 1<<20))
+	_, skips, err := a.reviewRequest(toolArgs{})
+	mustApply(t, err)
+	if unread(skips) != 0 || skips["binary"].Count != 1 {
+		t.Fatal(skips)
+	}
+	put(t, a.cwd, "buyuk.txt", strings.Repeat("satir\n", 1<<19))
+	if _, skips, err = a.reviewRequest(toolArgs{}); err != nil || unread(skips) != 1 {
+		t.Fatal(skips, err)
+	}
+}
+
+func TestUnreadCodeIsToldFromBinaryData(t *testing.T) {
+	image := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x00"
+	wide := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			b.WriteString(string([]byte{byte(r), 0}))
+		}
+		return b.String()
+	}
+	files := map[string]struct {
+		body   string
+		binary bool
+	}{
+		"a.png": {image, true}, "level0": {"\x00\x00\x11\x02\x00\x03abc\x00\x04\x05", true}, "seg.ts": {"G@\x00\x10\x00\x00\xb0\r\x00\x01\xc1\x00", true}, "bos.dat": {"\x00\x00\x00", true},
+		"x.command": {"echo calisti\n\x00", false}, "e.ts": {"//\x00\x01\x02\x03\nlet a = 1\n", false}, "go.mod": {image, false}, "tema.mod": {image, true}, "Dockerfile": {image, false}, "app.rc": {"\xff\xfe" + wide("IDD_X DIALOG\n"), false}, "b.ps1": {wide("Write-Host 1\n"), false}, "c.py": {image, false}, "unit1.pas": {"// \xfe\xf0\xfd\nprocedure CheckLogin;\n", false}, "d.tscn": {"[gd_scene]\n\x00", false},
+	}
+	for name, f := range files {
+		for _, mode := range []string{"added", "changed", "deleted"} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				t.Parallel()
+				want := map[bool]int{true: 0, false: 1}[f.binary]
+				a, b := reviewFixture(t), folderFixture(t)
+				put(t, b.cwd, "eski/a.txt", "1\n")
+				put(t, b.cwd, "yeni/a.txt", "2\n")
+				if mode != "added" {
+					put(t, a.cwd, name, f.body)
+					put(t, b.cwd, "eski/"+name, f.body)
+					mustApply(t, runGitInput(a.cwd, nil, "add", "."))
+					mustApply(t, runGitInput(a.cwd, nil, "commit", "-qm", "x"))
+				}
+				switch mode {
+				case "deleted":
+					mustApply(t, os.Remove(filepath.Join(a.cwd, name)))
+				case "changed":
+					put(t, a.cwd, name, f.body+f.body)
+					put(t, b.cwd, "yeni/"+name, f.body+f.body)
+				default:
+					put(t, a.cwd, name, f.body)
+					put(t, b.cwd, "yeni/"+name, f.body)
+				}
+				_, skips, err := a.reviewRequest(toolArgs{})
+				mustApply(t, err)
+				if unread(skips) != want {
+					t.Error("git", skips)
+				}
+				_, skips, err = b.compareFolders("eski", "yeni", pathSet{})
+				mustApply(t, err)
+				if unread(skips) != want {
+					t.Error("folders", skips)
+				}
+			})
+		}
+	}
+}
+
 func TestReviewAcceptsTextAboutBinaryFiles(t *testing.T) {
 	a := reviewFixture(t)
 	put(t, a.cwd, "base.txt", "Binary files are not shown\nGIT binary patch\n")

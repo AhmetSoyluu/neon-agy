@@ -3,17 +3,20 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -388,7 +391,7 @@ func (r *reviewReport) withSkips(skips map[string]skipGroup) {
 	if r.Approved != nil && *r.Approved {
 		r.Approved = nil
 	}
-	r.Report = strings.TrimSpace(fmt.Sprintf("Değişen %d dosya incelenemedi, bu yüzden onay verilmedi. skipped_by_reason alanına bakın. %s", missed, r.Report))
+	r.Report = strings.TrimSpace(fmt.Sprintf("Değişen %d dosya veya klasör incelenemedi, bu yüzden onay verilmedi. skipped_by_reason alanına bakın. %s", missed, r.Report))
 }
 
 func noteSkip(skips map[string]skipGroup, reason, name string) {
@@ -400,25 +403,85 @@ func noteSkip(skips map[string]skipGroup, reason, name string) {
 	skips[reason] = g
 }
 
-// unreadReason tells real binary data from text in another encoding. Such
-// text can hold code, so it must not stay unread in an approved change.
+// unreadReason tells real binary data from text in another encoding or with
+// stray zero bytes. Such text can hold code, so it must not stay unread in an
+// approved change.
 func unreadReason(path string) string {
 	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "binary" // deleted
-	}
 	if err != nil {
 		return "unreadable"
 	}
 	defer f.Close()
-	head, err := io.ReadAll(io.LimitReader(f, 8192))
+	head, err := io.ReadAll(io.LimitReader(f, headSize))
 	if err != nil {
 		return "unreadable"
 	}
-	if bytes.IndexByte(head, 0) >= 0 && !bytes.HasPrefix(head, []byte("\xff\xfe")) && !bytes.HasPrefix(head, []byte("\xfe\xff")) {
-		return "binary"
+	return headReason(path, head)
+}
+
+const headSize = 8192
+
+func headReason(name string, head []byte) string {
+	base := strings.ToLower(filepath.Base(name))
+	code := mapAllowed("x"+filepath.Ext(base)) || slices.Contains([]string{"dockerfile", "makefile", "gemfile", "procfile"}, base)
+	switch filepath.Ext(base) {
+	case ".ts": // also video, made of packets of 188 bytes that begin with G
+		code = len(head) == 0 || head[0] != 'G' || len(head) > 188 && head[188] != 'G'
+	case ".mod": // also music
+		code = base == "go.mod"
 	}
-	return "other_encoding"
+	if code || !binaryData(head) {
+		return "other_encoding"
+	}
+	return "binary"
+}
+
+// binaryData looks at the content only. Without its zero bytes a script is
+// still plain text, a picture or a library is not.
+func binaryData(head []byte) bool {
+	if bytes.IndexByte(head, 0) < 0 || bytes.HasPrefix(head, []byte("\xff\xfe")) || bytes.HasPrefix(head, []byte("\xfe\xff")) {
+		return false
+	}
+	text := bytes.ReplaceAll(head, []byte{0}, nil)
+	control, high := 0, 0
+	for _, c := range text {
+		switch {
+		case c >= 0x80:
+			high++
+		case c < ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != 0x1b || c == 0x7f:
+			control++
+		}
+	}
+	if utf8.Valid(text) {
+		high = 0
+	}
+	return len(text) == 0 || control*50 > len(text) || high*10 > len(text)
+}
+
+var blobID = regexp.MustCompile(`(?m)^index ([0-9a-f]{7,64})\.\.`)
+
+// deletedReason looks at the last content of a deleted file.
+func deletedReason(root, name string, head []byte) string {
+	id := blobID.FindSubmatch(head)
+	if id == nil {
+		return "unreadable"
+	}
+	ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "blob", string(id[1]))
+	cmd.Dir = root
+	hideConsole(cmd)
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return "unreadable"
+	}
+	data, err := io.ReadAll(io.LimitReader(out, headSize))
+	cancel() // a long file is not read to its end
+	_ = cmd.Wait()
+	if err != nil || len(data) == 0 {
+		return "unreadable"
+	}
+	return headReason(name, data)
 }
 
 // readableParts keeps the files of a Git diff that a reviewer can read. The
@@ -433,8 +496,13 @@ func readableParts(root string, diff []byte, skips map[string]skipGroup) []byte 
 		switch {
 		case bytes.Contains(head, []byte(" 160000\n")):
 			noteSkip(skips, "submodule", name)
-		case !utf8.Valid(part) || bytes.IndexByte(part, 0) >= 0 || bytes.Contains(head, []byte("\nBinary files ")):
+		case bytes.Contains(head, []byte("\nBinary files ")) && bytes.Contains(head, []byte("\ndeleted file ")):
+			noteSkip(skips, deletedReason(root, name, head), name)
+		case bytes.Contains(head, []byte("\nBinary files ")):
 			noteSkip(skips, unreadReason(filepath.Join(root, filepath.FromSlash(name))), name)
+		case !utf8.Valid(part) || bytes.IndexByte(part, 0) >= 0:
+			// Git shows it line by line, so it is text.
+			noteSkip(skips, "other_encoding", name)
 		default:
 			out = append(out, part...)
 		}
@@ -466,6 +534,9 @@ func (a *App) newFilePatches(set pathSet, room int, skips map[string]skipGroup) 
 		data, reason, e := copySource(path)
 		if e != nil {
 			reason = "unreadable"
+		}
+		if reason == "too_large" && unreadReason(path) == "binary" {
+			reason = "binary" // a large picture holds no code either
 		}
 		switch reason {
 		case "":

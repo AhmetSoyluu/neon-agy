@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const testID = "11111111-bbbb-4aaa-8eee-111111111111"
+var testID = fmt.Sprintf("11111111-bbbb-4aaa-8eee-%012x", os.Getpid()) // its lock is shared by all processes
 const otherID = "22222222-aaaa-4111-9999-222222222222"
 
 func testApp(t *testing.T) *App {

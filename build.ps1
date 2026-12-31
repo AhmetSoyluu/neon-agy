@@ -22,6 +22,42 @@ function Invoke-NeonGo {
     if ($LASTEXITCODE -ne 0) { throw "go $($args -join ' ') failed ($LASTEXITCODE)" }
 }
 
+# Runs every test, split over a few processes of the same test program.
+function Invoke-NeonTests([string[]]$Flags,[int]$Minutes) {
+    $work = Join-Path ([IO.Path]::GetTempPath()) ('neon-test-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($work)
+    $running = @()
+    try {
+        $exe = Join-Path $work 'neon.test.exe'
+        Invoke-NeonGo test -c @Flags -o $exe .
+        $names = @(& $exe '-test.list' '.' | Where-Object { $_ -cmatch '^(Test|Example|Fuzz)' })
+        if ($LASTEXITCODE -ne 0 -or $names.Count -eq 0) { throw 'Tests could not be listed.' }
+        $parts = [Math]::Max(2,[Math]::Min(3,[Environment]::ProcessorCount))
+        for ($i = 0; $i -lt $parts; $i++) {
+            $mine = for ($n = $i; $n -lt $names.Count; $n += $parts) { $names[$n] }
+            if (!$mine) { continue }
+            $log = Join-Path $work "$i.log"
+            $list = @('-test.paniconexit0',"-test.timeout=$($Minutes)m",'-test.count=1','-test.run',"^($($mine -join '|'))$")
+            $process = Start-Process -FilePath $exe -ArgumentList $list -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            [void]$process.Handle # keeps the exit code readable
+            $running += @{ Process = $process; Log = $log }
+        }
+        $failed = $false
+        foreach ($part in $running) {
+            $part.Process.WaitForExit()
+            if ($part.Process.ExitCode -ne 0) {
+                $failed = $true
+                Get-Content -LiteralPath $part.Log,"$($part.Log).err" -Encoding UTF8 | Select-Object -Last 200 | Out-Host
+            }
+        }
+        if ($failed) { throw "go test $Flags failed" }
+        Write-Host "ok $($names.Count) tests $Flags"
+    } finally {
+        foreach ($part in $running) { if (!$part.Process.HasExited) { $part.Process.Kill() } }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 . (Join-Path $PSScriptRoot 'scripts\release-files.ps1')
 
 Push-Location -LiteralPath $PSScriptRoot
@@ -86,9 +122,8 @@ try {
         Invoke-NeonGo run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --manifest gui --icon .\panel\neon.png --product-version "$version.0" --file-version "$version.0" --product-name 'Neon' --file-description 'Neon Hesap Merkezi'
         Invoke-NeonGo vet ./...
         Invoke-NeonGo vet -tags desktop ./...
-        $timeout = "-timeout=$($TestTimeoutMinutes)m"
-        Invoke-NeonGo test -count=1 $timeout ./...
-        Invoke-NeonGo test -tags desktop -count=1 $timeout ./...
+        Invoke-NeonTests @() $TestTimeoutMinutes
+        Invoke-NeonTests @('-tags','desktop') $TestTimeoutMinutes
         Invoke-NeonGo build -buildvcs=false -trimpath -ldflags '-s -w' -o '.\neon.exe' .
         Invoke-NeonGo build -tags desktop -buildvcs=false -trimpath -ldflags '-H=windowsgui -s -w' -o '.\Neon Panel.exe' .
     } finally {

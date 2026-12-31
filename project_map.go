@@ -70,8 +70,7 @@ func mapAllowed(name string) bool {
 			sensitive(part) || hasSecret(part) || strings.HasPrefix(part, "id_rsa") || strings.HasPrefix(part, "id_ed25519") {
 			return false
 		}
-		switch part {
-		case "node_modules", "vendor", "dist", "coverage", "build", "__pycache__", "venv", "target", "out", "bin", "obj":
+		if generatedFolder(part) {
 			return false
 		}
 	}
@@ -82,6 +81,14 @@ func mapAllowed(name string) bool {
 	}
 	switch strings.ToLower(path.Base(name)) {
 	case "dockerfile", "makefile", "gemfile", "procfile":
+		return true
+	}
+	return false
+}
+
+func generatedFolder(part string) bool {
+	switch strings.ToLower(part) {
+	case "node_modules", "vendor", "dist", "coverage", "build", "__pycache__", "venv", "target", "out", "bin", "obj":
 		return true
 	}
 	return false
