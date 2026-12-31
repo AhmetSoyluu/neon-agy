@@ -86,7 +86,7 @@ func TestConsultMCPDocumentErrors(t *testing.T) {
 		if filepath.IsLocal(tc.name) {
 			mustApply(t, os.WriteFile(filepath.Join(dir, tc.name), []byte(tc.body), 0600))
 		}
-		_, e := loadConsultFiles(dir, []string{tc.name}, nil, "")
+		_, e := loadConsultFiles([]string{dir}, []string{tc.name}, nil, "")
 		if e == nil || !strings.Contains(e.Error(), "belge 1") || !strings.Contains(e.Error(), tc.label) || strings.Contains(e.Error(), "abc000") || strings.Contains(e.Error(), "medya") {
 			t.Errorf("document %d: %v", i, e)
 		}
@@ -98,12 +98,12 @@ func TestConsultMCPPathAndConsent(t *testing.T) {
 	file := filepath.Join(root, "normal.md")
 	mustApply(t, os.WriteFile(file, []byte("Bu metnin anahtar kelimesi depodur. https://example.com/docs"), 0600))
 	for _, name := range []string{"normal.md", "./normal.md", file} {
-		docs, e := loadConsultFiles(root, []string{name}, nil, "")
+		docs, e := loadConsultFiles([]string{root}, []string{name}, nil, "")
 		if e != nil || len(docs) != 1 || docs[0].Name != "normal.md" {
 			t.Fatal(name, e)
 		}
 	}
-	_, err := loadConsultFiles(root, []string{file, "./normal.md"}, nil, "")
+	_, err := loadConsultFiles([]string{root}, []string{file, "./normal.md"}, nil, "")
 	if err == nil || !strings.Contains(err.Error(), "birden fazla") {
 		t.Fatal("duplicate", err)
 	}

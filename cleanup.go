@@ -147,7 +147,13 @@ func removableSwarm(parent, commonDir string, discardEdits bool) ([]string, bool
 	var dirs []string
 	for _, entry := range entries {
 		switch entry.Name() {
-		case "combined", "baseline", "agent-1", "agent-2", "agent-3":
+		case "combined", "baseline", "prior", "agent-1", "agent-2", "agent-3":
+		case moduleDir:
+			// Package links of a check that was killed.
+			if _, err := os.Lstat(filepath.Join(parent, moduleDir, moduleMark)); err != nil {
+				return nil, false
+			}
+			continue
 		default:
 			return nil, false
 		}
@@ -282,47 +288,20 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 	}
 
 	currentHeadDoneIDs := map[string]bool{}
+	if repo == "" && a.project != "" {
+		// A plain folder has no commits, but it has patches of its own.
+		if plain, err := a.view(); err == nil {
+			a.cleanResults(a.project, &plain, "", all, dryRun, &rep)
+			a.cleanExports(a.project, dryRun, &rep)
+		}
+	}
+	if err := cleanWorkCopies(dryRun, &rep); err != nil {
+		return rep, err
+	}
 	if repo != "" && boardOK && headErr == nil {
 		// 1. Transactions
-		txDir := filepath.Join(a.root, "transactions", projectHash(repo))
-		if entries, err := os.ReadDir(txDir); err == nil {
-			for _, entry := range entries {
-				name := entry.Name()
-				if entry.IsDir() || !strings.HasSuffix(name, ".bin") {
-					continue
-				}
-				id := strings.TrimSuffix(name, ".bin")
-				if !checkpointID.MatchString(id) {
-					continue
-				}
-				full := filepath.Join(txDir, name)
-				info, err := os.Lstat(full)
-				if err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-				t := curBoard.find(id)
-				keep := false
-				if t != nil {
-					if t.Owner != "" || t.Phase == "kesildi" {
-						keep = true
-					} else if t.Phase == "tamamlandı" {
-						var v verifiedPatch
-						if loadPrivate(full, &v) == nil && v.Head == head {
-							keep = true
-							currentHeadDoneIDs[id] = true
-						}
-					}
-				}
-				if keep {
-					continue
-				}
-				rep.Transactions++
-				rep.Bytes += info.Size()
-				if !dryRun {
-					_ = os.Remove(full)
-				}
-			}
-		}
+		currentHeadDoneIDs = a.cleanResults(repo, &curBoard, head, all, dryRun, &rep)
+		a.cleanExports(repo, dryRun, &rep)
 
 		// An unfinished plan is the only copy of already collected workers.
 		// A cancelled/removed task can release its private journal.
@@ -404,6 +383,9 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 				size := dirSize(dir)
 				if !dryRun {
 					for _, sub := range subs {
+						if err := dropModuleLinks(sub); err != nil {
+							return rep, err
+						}
 						args := []string{"worktree", "remove"}
 						if knownWS[name] {
 							args = append(args, "--force")
@@ -411,6 +393,9 @@ func (a *App) cleanup(dryRun, all bool) (cleanupReport, error) {
 						if _, err := gitText(repo, append(args, sub)...); err != nil {
 							return rep, err
 						}
+					}
+					if err := removeModules(filepath.Join(dir, moduleDir)); err != nil {
+						return rep, err
 					}
 					// Remove only an empty container. Never fall back to recursive
 					// deletion after Git has refused a worktree removal.

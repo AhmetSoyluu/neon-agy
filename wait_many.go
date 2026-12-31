@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -29,51 +30,67 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 		}
 		seen[id] = true
 	}
+	view := fullReply
+	if compact {
+		view = compactReply
+	}
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for {
 		b, e := a.view()
 		if e != nil {
 			return "", false, e
 		}
-		count := 0
+		stale := false
 		for _, id := range ids {
 			t := b.find(id)
 			if !b.AllowMCP || t == nil || t.Delegate == nil {
 				return "", false, errors.New("yetkili devir kaydı yok")
 			}
-			if delegationFinished(t) {
-				count++
-			} else if (t.Phase == delegatePending || t.Delegate.Resuming) && time.Since(time.UnixMilli(t.Delegate.Requested)) > 2*time.Minute {
+			if (t.Phase == delegatePending || t.Delegate.Resuming) && time.Since(time.UnixMilli(t.Delegate.Requested)) > 2*time.Minute {
 				if e = a.failPending(id, errors.New("işçi başlatma süresi doldu")); e != nil {
 					return "", false, e
 				}
+				stale = true
 			}
 		}
-		ready := count == len(ids) || until == "any" && count > 0
+		if stale {
+			if b, e = a.view(); e != nil {
+				return "", false, e
+			}
+		}
+		pending := []string{}
+		for _, id := range ids {
+			if t := b.find(id); t == nil || t.Delegate == nil {
+				return "", false, errors.New("yetkili devir kaydı yok")
+			} else if !delegationFinished(t) {
+				pending = append(pending, id)
+			}
+		}
+		ready := len(pending) == 0 || until == "any" && len(pending) < len(ids)
 		if ready || !brief && !time.Now().Before(deadline) {
 			rows := make([]object, 0, len(ids))
-			success := true
 			succeeded, failed := []string{}, []string{}
+			room := maxInlineReport // for all reports of this reply together
 			for _, id := range ids {
-				data, e := a.waitContext(ctx, id, 0, compact)
-				if e != nil {
-					return "", false, e
-				}
-				var row object
-				if e = json.Unmarshal([]byte(data), &row); e != nil {
-					return "", false, e
+				row := a.jobReply(b.find(id), &b, view)
+				// One command for all unfinished jobs follows below.
+				delete(row, "wait_command")
+				if n, _ := row["report_chars"].(int); row["report"] != nil && n > room {
+					delete(row, "report")
+					row["read_more"] = "neon_read_report"
+				} else if row["report"] != nil {
+					room -= n
 				}
 				if row["done"] == true {
 					if row["success"] == true {
 						succeeded = append(succeeded, id)
 					} else {
-						success = false
 						failed = append(failed, id)
 					}
 				}
 				if brief {
 					slim := object{}
-					for _, k := range []string{"id", "done", "phase", "success", "model_calls", "test_state", "error"} {
+					for _, k := range briefFields {
 						if v, ok := row[k]; ok {
 							slim[k] = v
 						}
@@ -82,8 +99,15 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 				}
 				rows = append(rows, row)
 			}
-			data, e := json.Marshal(object{"done": ready, "until": until, "succeeded": succeeded, "failed": failed, "results": rows})
-			return string(data), ready && success, e
+			info := object{"done": ready, "until": until, "succeeded": succeeded, "failed": failed, "results": rows}
+			if len(pending) > 0 {
+				info["pending"] = pending
+				if line := a.waitLine(until == "any", pending...); line != "" {
+					info["wait_command"] = line
+				}
+			}
+			data, e := marshalReply(info)
+			return data, ready && len(failed) == 0, e
 		}
 		delay := 500 * time.Millisecond
 		if !brief {
@@ -96,16 +120,28 @@ func (a *App) waitMany(ctx context.Context, ids []string, until string, seconds 
 		}
 	}
 }
+
+// What a background wait prints: enough to see how each job ended.
+var briefFields = []string{"id", "kind", "done", "phase", "success", "model_calls", "test_state", "answer_status", "result_state", "reviewed", "unverified_patch", "approved", "passed", "score_max", "pass_score", "images", "delta", "no_earlier_score", "error"}
+
 func (a *App) waitCommand(args []string) error {
+	until := "all"
+	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
+		if s != "--biri" {
+			return false
+		}
+		until = "any"
+		return true
+	})
 	if len(args) < 2 {
-		return errors.New("neon bekle PROJE KİMLİK [KİMLİK ...]")
+		return errors.New("neon bekle PROJE [--biri] KİMLİK [KİMLİK ...]")
 	}
 	p := args[0]
 	if !unredirected(p) || !sameLocalPath(resolveProject(p), p) {
 		return errors.New("mutlak yerel proje kökü gerekli")
 	}
 	a.project = canonical(p)
-	out, ok, e := a.waitMany(lifetime, args[1:], "all", 0, true, true)
+	out, ok, e := a.waitMany(lifetime, args[1:], until, 0, true, true)
 	if e != nil {
 		return e
 	}
@@ -164,6 +200,7 @@ func productVersion(data []byte) string {
 	ms, ls := le.Uint32(info[16:]), le.Uint32(info[20:])
 	return fmt.Sprintf("%d.%d.%d", ms>>16, ms&0xffff, ls>>16)
 }
+
 func mcpContent(value, version string) []object {
 	content := []object{{"type": "text", "text": value}}
 	if newer(version) {

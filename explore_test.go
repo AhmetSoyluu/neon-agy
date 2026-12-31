@@ -19,7 +19,7 @@ func TestExploreRanksAndChecksLocalLines(t *testing.T) {
 	for name, body := range map[string]string{"z.go": "package example\r\nfunc PricingDelta() int {return 9}\r\n", "danger.go": "token=abc000", ".env": "text", "secrets.go": "not for upload"} {
 		mustApply(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0600))
 	}
-	inv, e := indexSources(root, []string{"src"})
+	inv, e := indexSources([]string{root}, []string{"src"})
 	mustApply(t, e)
 	rows := inv.pick("Where is PricingDelta?", searchPlan{}, nil)
 	skipped := append(slices.Clone(inv.Skips["secret"]), inv.Skips["protected"]...)
@@ -27,7 +27,7 @@ func TestExploreRanksAndChecksLocalLines(t *testing.T) {
 		t.Fatal(rows, skipped)
 	}
 	quotes := []evidence{{File: "document-01", Start: 2, End: 2, Quote: "func PricingDelta() int {return 9}"}, {File: "document-01", Start: 1, End: 1, Quote: "false", Verified: true}}
-	mustApply(t, verifyEvidence(root, rows, quotes))
+	mustApply(t, verifyEvidence([]string{root}, rows, quotes))
 	if !quotes[0].Verified || quotes[1].Verified {
 		t.Fatal(quotes)
 	}
@@ -43,7 +43,7 @@ func TestExploreRanksAndChecksLocalLines(t *testing.T) {
 		}
 	}
 	mustApply(t, os.WriteFile(filepath.Join(dir, "z.go"), []byte("changed"), 0600))
-	if e := verifyEvidence(root, rows, quotes); e == nil || !strings.Contains(e.Error(), "değişti") {
+	if e := verifyEvidence([]string{root}, rows, quotes); e == nil || !strings.Contains(e.Error(), "değişti") {
 		t.Fatal(e)
 	}
 }
@@ -73,7 +73,7 @@ func TestExploreScopeExcludesUnrelatedAndDuplicateRoots(t *testing.T) {
 		{[]string{"app/core/mod05/node_modules/x.py", "app/core/mod05/private-repo/x.py", "app/core/mod05/yedek-2026"}, 0},
 		{[]string{"app/core/mod05", "app/core/mod05/*"}, 4},
 	} {
-		inv, err := indexSources(root, tc.paths)
+		inv, err := indexSources([]string{root}, tc.paths)
 		mustApply(t, err)
 		if inv.Total != tc.total || len(inv.Files) != tc.total {
 			t.Errorf("%v matched %d/%d, expected %d", tc.paths, len(inv.Files), inv.Total, tc.total)

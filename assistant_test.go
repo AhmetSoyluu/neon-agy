@@ -17,12 +17,12 @@ func TestDelegateMediaBoundaryAndProof(t *testing.T) {
 	file := filepath.Join(a.project, "test.mp4")
 	mustApply(t, os.WriteFile(file, []byte("dummy"), 0600))
 	for _, source := range []string{file, "../test.mp4", "C:\\test.mp4:ads", "//remote/file.mp4", "https://youtube.com.attacker.tld/watch?v=AbCdEf012_3", "https://youtube.com@other.test/video", "https://www.youtube.com/watch?v=bad", "file:///C:/test.mp4"} {
-		if _, err := mediaInput(a.project, toolArgs{Source: source, Kind: "video", AllowUpload: source != file}); err == nil {
+		if _, err := mediaInput([]string{a.project}, toolArgs{Source: source, Kind: "video", AllowUpload: source != file}); err == nil {
 			t.Errorf("accepted %s", source)
 		}
 	}
 	for _, source := range []string{file, "test.mp4", "https://youtu.be/AbCdEf012_3", "https://www.youtube.com/watch?v=AbCdEf012_3&t=1s"} {
-		if _, err := mediaInput(a.project, toolArgs{Source: source, Kind: "video", AllowUpload: true}); err != nil {
+		if _, err := mediaInput([]string{a.project}, toolArgs{Source: source, Kind: "video", AllowUpload: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -29,6 +29,8 @@ type mediaRequest struct {
 
 type mediaReply struct {
 	ByFile    map[int][]readWindow `json:"-"`
+	Opened    []bool               `json:"-"`
+	Views     map[int][]fileView   `json:"-"`
 	Model     string               `json:"Model,omitempty"`
 	Slot      int
 	Read      bool
@@ -268,12 +270,52 @@ func (a *App) mediaPool(model string, inspect func(int, string) Account, run fun
 			continue
 		}
 		if !result.Finished || !reply.Read || strings.TrimSpace(reply.Response) == "" {
-			return mediaReply{Slot: n, Model: reply.Model}, errors.New("modelin seçilen dosyayı okuduğu doğrulanamadı, yanıt kullanılmadı")
+			why := &unreadError{}
+			if result.Finished {
+				why.reply = reply
+			}
+			return mediaReply{Slot: n, Model: reply.Model}, why
 		}
 		reply.Slot = n
 		return reply, nil
 	}
 	return mediaReply{Exhausted: true}, errors.New("Gemini kotası bulunan hesap kalmadı")
+}
+
+// The reply is not usable as a whole. Only image jobs look inside, because
+// they can keep the rows of the files that were opened.
+type unreadError struct{ reply mediaReply }
+
+func (*unreadError) Error() string {
+	return "modelin seçilen dosyayı okuduğu doğrulanamadı, yanıt kullanılmadı"
+}
+
+var errTurnTimeout = errors.New("medya okuma süresi aşıldı")
+
+// The reader ends its own turn a few seconds before our deadline and reports
+// that in its own words.
+func turnTimedOut(err error) bool {
+	// A worker that reached its own end cannot try again.
+	return err != nil && lifetime.Err() == nil && (errors.Is(err, errTurnTimeout) || strings.Contains(strings.ToLower(err.Error()), "print timeout after"))
+}
+
+// stagedTurn sends one budgeted request about files that were copied to dir.
+func (a *App) stagedTurn(role string, req mediaRequest, dir string, files []string) (mediaReply, error) {
+	if a.readStaged != nil {
+		return a.readStaged(a, role, req, files)
+	}
+	return a.mediaPool(req.Model, a.inspect, func(n int) (mediaReply, Outcome) {
+		current := req.forAccount(n, a.resolveMediaModel)
+		if e := a.reserveCall(role); e != nil {
+			return mediaReply{}, Outcome{Err: e}
+		}
+		if e := a.noteDispatch(role, n, current.Model); e != nil {
+			return mediaReply{}, Outcome{Err: e}
+		}
+		reply, result := a.analyzeFiles(n, dir, current, files)
+		reply.Model = current.Model
+		return reply, result
+	})
 }
 
 func (r *mediaReply) observe(e turnEvent, file string) error {
@@ -332,6 +374,10 @@ func (r *mediaReply) observeFiles(e turnEvent, files []string, seen []bool) erro
 	if e.Step.State == "DONE" {
 		seen[matched] = true
 		r.Read = !slices.Contains(seen, false)
+		if r.Views == nil {
+			r.Views = map[int][]fileView{}
+		}
+		r.Views[matched] = append(r.Views[matched], parseView(e.Step.Info))
 		if info.Parameters.VideoOptions != nil {
 			r.Windows = append(r.Windows, *info.Parameters.VideoOptions)
 			if len(files) > 1 {
@@ -352,6 +398,7 @@ func (a *App) analyzeFiles(slot int, dir string, req mediaRequest, files []strin
 	var reply mediaReply
 	seen := make([]bool, len(files))
 	result := a.observedTurn(slot, dir, req, func(e turnEvent) error { return reply.observeFiles(e, files, seen) })
+	reply.Opened = seen
 	return reply, result
 }
 func (a *App) observedTurn(slot int, dir string, req mediaRequest, observe func(turnEvent) error) Outcome {
@@ -378,7 +425,7 @@ func (a *App) observedTurn(slot int, dir string, req mediaRequest, observe func(
 	}
 	wait := cmd.Wait()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return Outcome{Err: errors.New("medya okuma süresi aşıldı")}
+		return Outcome{Err: errTurnTimeout}
 	}
 	if result.Err != nil {
 		return result

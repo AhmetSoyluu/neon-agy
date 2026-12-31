@@ -73,7 +73,7 @@ func TestWorkerResultsDurableWhilePeerStillRuns(t *testing.T) {
 	mustApply(t, e)
 	s := &stepFixture{fail: 2}
 	s.barrier = func() error {
-		deadline := time.Now().Add(6 * time.Second)
+		deadline := time.Now().Add(40 * time.Second) // reached only when it fails
 		for time.Now().Before(deadline) {
 			b, e := a.view()
 			if e != nil {

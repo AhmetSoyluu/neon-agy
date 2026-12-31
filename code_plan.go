@@ -85,6 +85,10 @@ func (a *App) assignParts(p *codePlan, goal string) error {
 		if len(p.scopes) == len(p.Tasks) && len(p.scopes[i]) > 0 {
 			text += "\nİzinli dosya kapsamın: " + strings.Join(p.scopes[i], ", ")
 		}
+		// The file map helps a worker to find its files, but the goal comes first.
+		if a.flow != nil && a.flow.brief != "" && commandUnits(a.workerPrompt("İş mantığı", text+a.flow.brief)) <= maxPromptUnits {
+			text += a.flow.brief
+		}
 		if n := commandUnits(a.workerPrompt("İş mantığı", text)); n > maxPromptUnits {
 			return fmt.Errorf("%d. görev, ortak hedef ve files listesiyle birlikte komut satırı sınırını %d birim aşıyor (%d/%d). Görev metnini veya files listesini kısalt", i+1, n-maxPromptUnits, n, maxPromptUnits)
 		}

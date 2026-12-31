@@ -733,7 +733,7 @@ func TestStudioMCPExpanded(t *testing.T) {
 		t.Fatal("reviewer called on clean tree")
 		return "", nil
 	})
-	if err != nil || !strings.Contains(rev, "İzlenen değişiklik yok") {
+	if err != nil || !strings.Contains(rev, "incelenecek değişiklik yok") || !strings.Contains(rev, `"approved":null`) {
 		t.Fatal(rev, err)
 	}
 	mustApply(t, os.WriteFile(filepath.Join(a.project, "base.txt"), []byte("changed\n"), 0600))

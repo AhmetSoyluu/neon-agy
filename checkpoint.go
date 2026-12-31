@@ -42,7 +42,19 @@ func (b *gitBuffer) Write(p []byte) (int, error) {
 func gitOutput(dir, index string, input []byte, limit int, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(lifetime, 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "-c", "user.name=Neon", "-c", "user.email=neon@localhost", "-c", "commit.gpgsign=false"}, args...)...)
+	b, err := gitRun(ctx, dir, index, input, limit, args...)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// gitRun returns the output of a failed command as well. Some commands put
+// their findings there.
+func gitRun(ctx context.Context, dir, index string, input []byte, limit int, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "-c", "user.name=Neon", "-c", "user.email=neon@localhost", "-c", "commit.gpgsign=false",
+		// Patches are read back, so the user's own display settings must not change them.
+		"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/"}, args...)...)
 	cmd.Dir = dir
 	hideConsole(cmd)
 	var stderr bytes.Buffer
@@ -61,7 +73,7 @@ func gitOutput(dir, index string, input []byte, limit int, args ...string) ([]by
 	b := out.data.Bytes()
 	if e != nil {
 		detail := strings.TrimSpace(stderr.String())
-		return nil, fmt.Errorf("git %s: %w %q", args[0], e, detail[:min(500, len(detail))])
+		return b, fmt.Errorf("git %s: %w %q", args[0], e, detail[:min(500, len(detail))])
 	}
 	return b, nil
 }
@@ -95,12 +107,18 @@ func (a *App) checkpoint() (string, string, error) {
 // A branch starts from the committed tree only. The ordinary queue also
 // snapshots tracked edits but keeps the original HEAD as a separate guard.
 func (a *App) taskSnapshot(branch bool) (string, string, string, error) {
+	return a.taskSnapshotAt(branch, "HEAD")
+}
+
+// A delegated branch job stays on the commit it was submitted with. New
+// commits in the project do not touch its worktrees or its branch.
+func (a *App) taskSnapshotAt(branch bool, commit string) (string, string, string, error) {
 	unlock, err := a.guard(checkpointGuard)
 	if err != nil {
 		return "", "", "", err
 	}
 	defer unlock()
-	head, err := gitText(a.project, "rev-parse", "--verify", "HEAD")
+	head, err := gitText(a.project, "rev-parse", "--verify", "--end-of-options", commit+"^{commit}")
 	if err != nil {
 		return "", "", "", errors.New("checkpoint için en az bir Git commit'i gerekiyor")
 	}

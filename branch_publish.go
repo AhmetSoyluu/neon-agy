@@ -48,9 +48,15 @@ func (a *App) publishBranch(id string, v verifiedPatch) (string, error) {
 		return "", e
 	}
 	defer unlock()
-	head, e := gitText(a.project, "rev-parse", "--verify", "HEAD")
+	// The branch of a delegated job grows from the commit it started with.
+	// The user may have committed other work since.
+	at := "HEAD"
+	if b, e := a.view(); e == nil && b.find(id).pinned() {
+		at = v.Head
+	}
+	head, e := gitText(a.project, "rev-parse", "--verify", "--end-of-options", at+"^{commit}")
 	if e != nil || head != v.Head {
-		return "", errors.New("Git HEAD değişti, dal oluşturulmadı")
+		return "", errors.New("Git HEAD değişti veya başlangıç commit'i silindi, dal oluşturulmadı")
 	}
 	index := filepath.Join(a.root, "index-"+runID())
 	defer os.Remove(index)

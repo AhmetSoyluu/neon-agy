@@ -70,8 +70,7 @@ func (a *App) enabledProjects() (string, error) {
 		projects = append(projects, root)
 	}
 	slices.Sort(projects)
-	raw, err := json.Marshal(object{"projects": projects, "count": len(projects), "unresolved_count": unresolved, "unreadable_count": unreadable})
-	return string(raw), err
+	return marshalReply(object{"projects": projects, "count": len(projects), "unresolved_count": unresolved, "unreadable_count": unreadable})
 }
 
 func projectListTool() object {

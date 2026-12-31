@@ -4,9 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+)
+
+const (
+	cellInvalid    = "invalid"
+	cellNotVisible = "not_visible"
 )
 
 type deduction struct {
@@ -22,6 +28,9 @@ type criterionResult struct {
 	Deductions []deduction `json:"deductions"`
 	ToPass     string      `json:"to_pass"`
 	Passed     bool        `json:"passed"`
+	// Set locally, never taken from the model.
+	Consistent *bool  `json:"consistent,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func (s *imageSpec) validateRubric(count int) error {
@@ -49,62 +58,118 @@ func (s *imageSpec) validateRubric(count int) error {
 	}
 	return nil
 }
-func (s imageSpec) evaluate(row *imageOpinion) error {
-	bad := fmt.Errorf("görsel %d için eksik veya hatalı ölçüt [incomplete_criteria]", row.Index)
-	if len(row.Criteria) != len(s.Criteria) || s.PassScore == nil {
-		return bad
-	}
-	ordered := make([]criterionResult, len(s.Criteria))
-	passed := true
+
+// grade gives the row exactly one cell per criterion. Only a cell without a
+// usable score is invalid and worth another question to the model. Wrong sums
+// and missing hints keep the score and leave a warning, because pass or fail
+// depends on the score alone.
+func (s imageSpec) grade(row *imageOpinion) {
+	cells := make([]criterionResult, len(s.Criteria))
 	for i, name := range s.Criteria {
-		found := false
-		for _, c := range row.Criteria {
-			if c.Name != name {
-				continue
-			}
-			if found || strings.TrimSpace(c.Evidence) == "" {
-				return bad
-			}
-			found = true
-			if c.Deductions == nil {
-				c.Deductions = []deduction{}
-			}
-			c.Passed = false
-			if c.Status == "not_visible" {
-				if c.Score != nil || len(c.Deductions) > 0 {
-					return bad
-				}
-				if c.ToPass == "" {
-					c.ToPass = "Ölçütü görünür bir kareyle yeniden değerlendir."
-				}
-			} else {
-				if c.Score == nil || *c.Score < 0 || *c.Score > float64(s.ScoreMax) || c.Status != "" && c.Status != "scored" {
-					return bad
-				}
-				c.Status = "scored"
-				if *c.Score < float64(s.ScoreMax) && (len(c.Deductions) == 0 || strings.TrimSpace(c.ToPass) == "") {
-					return bad
-				}
-				total := 0.0
-				for _, d := range c.Deductions {
-					if d.Amount <= 0 || strings.TrimSpace(d.Where) == "" || strings.TrimSpace(d.Reason) == "" {
-						return bad
-					}
-					total += d.Amount
-				}
-				if math.Abs(total+*c.Score-float64(s.ScoreMax)) > 0.001 {
-					return bad
-				}
-				c.Passed = *c.Score >= *s.PassScore
-			}
-			passed = passed && c.Passed
-			ordered[i] = c
+		cells[i] = s.cell(name, row.Criteria)
+	}
+	row.Criteria = cells
+	row.settle()
+}
+
+// settle derives the outcome of a row from its cells.
+func (r *imageOpinion) settle() {
+	passed := !slices.ContainsFunc(r.Criteria, func(c criterionResult) bool { return !c.Passed })
+	r.Passed, r.Status, r.Reason = &passed, "", ""
+	if missing := r.missing(); len(missing) > 0 {
+		r.Status, r.Reason = cellInvalid, strings.Join(missing, ", ")
+	}
+}
+
+func (s imageSpec) cell(name string, rows []criterionResult) criterionResult {
+	var c criterionResult
+	found := false
+	for _, r := range rows {
+		if !strings.EqualFold(strings.TrimSpace(r.Name), name) {
+			continue
+		}
+		if found && (c.Status != r.Status || (c.Score == nil) != (r.Score == nil) || c.Score != nil && *c.Score != *r.Score) {
+			return invalidCell(name, "iki farklı değerlendirme")
 		}
 		if !found {
-			return bad
+			c, found = r, true
 		}
 	}
-	row.Criteria = ordered
-	row.Passed = &passed
-	return nil
+	if !found {
+		return invalidCell(name, "ölçüt yok")
+	}
+	c.Name, c.Passed, c.Consistent, c.Reason = name, false, nil, ""
+	c.Status = strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(c.Status))
+	if c.Deductions == nil {
+		c.Deductions = []deduction{}
+	}
+	var slips []string
+	if strings.TrimSpace(c.Evidence) == "" {
+		slips = append(slips, "gözlem yazılmadı")
+	}
+	if c.Status == cellNotVisible {
+		if c.Score != nil || len(c.Deductions) > 0 {
+			c.Score = nil
+			slips = append(slips, "görünmeyen ölçüte yazılan puan kullanılmadı")
+		}
+		if c.ToPass == "" {
+			c.ToPass = "Ölçütü görünür bir kareyle yeniden değerlendir."
+		}
+	} else {
+		switch {
+		case c.Score == nil:
+			return invalidCell(name, "puan yok")
+		case *c.Score < 0 || *c.Score > float64(s.ScoreMax):
+			return invalidCell(name, fmt.Sprintf("puan %s, ölçek 0–%d", secondsText(*c.Score), s.ScoreMax))
+		}
+		c.Status = "scored"
+		c.Passed = s.PassScore != nil && *c.Score >= *s.PassScore
+		slips = append(slips, s.slips(c)...)
+	}
+	if len(slips) > 0 {
+		no := false
+		c.Consistent, c.Reason = &no, strings.Join(slips, ", ")
+	}
+	return c
+}
+
+func (s imageSpec) slips(c criterionResult) []string {
+	lost := float64(s.ScoreMax) - *c.Score
+	var slips []string
+	total, vague := 0.0, false
+	for _, d := range c.Deductions {
+		total += d.Amount
+		vague = vague || d.Amount <= 0 || strings.TrimSpace(d.Where) == "" || strings.TrimSpace(d.Reason) == ""
+	}
+	switch {
+	case lost > 0 && len(c.Deductions) == 0:
+		slips = append(slips, "kesinti açıklanmadı")
+	case math.Abs(total-lost) > 0.001:
+		slips = append(slips, fmt.Sprintf("kesintilerin toplamı %s, puana göre %s olmalı", secondsText(math.Round(total*1000)/1000), secondsText(math.Round(lost*1000)/1000)))
+	}
+	if vague {
+		slips = append(slips, "kesintinin yeri, nedeni veya miktarı eksik")
+	}
+	if lost > 0 && strings.TrimSpace(c.ToPass) == "" {
+		slips = append(slips, "düzeltme önerisi yok")
+	}
+	return slips
+}
+
+func invalidCell(name, why string) criterionResult {
+	return criterionResult{Name: name, Status: cellInvalid, Deductions: []deduction{}, Reason: why}
+}
+
+// missing names what still has to be asked for in this row.
+func (r imageOpinion) missing() []string {
+	var out []string
+	for _, c := range r.Criteria {
+		if c.Status == cellInvalid {
+			out = append(out, c.Name+": "+c.Reason)
+		}
+	}
+	if len(out) == 0 && r.Status == cellInvalid {
+		out = append(out, r.Reason)
+	}
+	return out
 }

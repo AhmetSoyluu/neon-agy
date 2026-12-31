@@ -118,6 +118,95 @@ class NeonMediaTests(unittest.TestCase):
             self.assertIn("0 yeni inceleme · 3 önbellekten", message)
             self.assertEqual(worker.call_count, 5)
 
+    def silent_plan(self):
+        return {"klasor": str(self.root), "imza": {"kaynak": str(self.clip), "kaynak_sessiz": True},
+                "kaynak": str(self.clip), "sure": 5, "tur": "video", "saatli": False, "kaynak_sessiz": True,
+                "dilimler": [{"no": 1, "dosya": "dilim-01.mp4", "baslangic": 0, "bitis": 5}]}
+
+    def test_silent_video_gets_a_track_but_no_audio_proof(self):
+        command = kg._video_dilim_komutu("ffmpeg", "a.mp4", 0, 5, kg.AYAR_VIDEO, "b.mp4", ses_yok=True)
+        self.assertIn("anullsrc=r=48000:cl=stereo", command)
+        self.assertIn("1:a:0", command)
+        self.assertNotIn("0:a:0?", command)
+        clock = kg._video_dilim_komutu("ffmpeg", "a.mp4", 0, 5, kg.AYAR_VIDEO, "b.mp4", saat="s.mp4", ses_yok=True)
+        self.assertIn("2:a:0", clock)
+        self.assertLess(max(i for i, x in enumerate(clock) if x == "-i"), clock.index("-filter_complex"))
+        self.assertIn("0:a:0?", kg._video_dilim_komutu("ffmpeg", "a.mp4", 0, 5, kg.AYAR_VIDEO, "b.mp4"))
+        plan = self.silent_plan()
+        prompt = kg.istem_kur("Ne var?", "dilim-01.mp4", plan, plan["dilimler"][0])
+        self.assertIn("no audio track", prompt)
+        self.assertNotIn("no audio track", kg.istem_kur("Ne var?", "x.mp4", {**plan, "kaynak_sessiz": False}, plan["dilimler"][0]))
+        read = {"Read": True, "Slot": 1, "Model": "gemini-test",
+                "Response": json.dumps({"findings": [], "summary": "tamam"}),
+                "Windows": [{"ContentLayers": ["frames", "audio"], "StartTime": 0, "EndTime": 5000}]}
+        args = ("izle", self.clip, "--gonder", "--json", "--soru", "Ne var?")
+        with patch.dict(os.environ, {"NEON_KG_DELEGATE": "x"}), patch.object(kg, "hazirla", return_value=plan), \
+                patch.object(kg, "neon_gerekli", return_value="neon.exe"), \
+                patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 5}), \
+                patch.object(kg, "neon_iste", return_value=read) as worker:
+            for expected in (False, True):  # the second run takes the saved answer
+                code, out, _ = self.call(*args)
+                self.assertEqual(code, 0)
+                part = json.loads(out)["dilimler"][0]
+                self.assertEqual((part["kanit"]["ses"], part["kanit"]["kaynak_sessiz"], part["onbellek"]), (False, True, expected))
+            self.assertEqual(worker.call_count, 1)
+
+    def test_empty_slice_of_a_silent_video_is_found(self):
+        def probe(video, audio):
+            rows = [{"codec_type": "video", "nb_frames": video}, {"codec_type": "audio", "nb_frames": audio}]
+            return patch.object(kg, "calistir", return_value=(0, json.dumps({"streams": rows})))
+        with probe("0", "40"):
+            self.assertTrue(kg._dilim_bos("ffprobe", "x", "video", True))
+            self.assertFalse(kg._dilim_bos("ffprobe", "x", "video"))
+
+    def test_frame_report_keeps_good_frames(self):
+        def shoot(command, zaman_asimi=60):
+            if command[command.index("-ss") + 1] == "1.000":
+                return 1, "x\n[mov] damaged packet"
+            Path(command[-1]).write_bytes(b"png")
+            return 0, ""
+        info = {"video": True, "ses": False, "sure": 4.0, "bicim": "mov"}
+        with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                patch.object(kg, "kaynak_bilgisi", return_value=info), patch.object(kg, "calistir", side_effect=shoot):
+            report = kg.kare_raporu(self.clip, [3, 1, 9, 0.5], self.root / "out")
+        self.assertEqual([k["istenen"] for k in report["kareler"]], [0.5, 3])
+        self.assertEqual((sorted(report["basarisiz"]), report["sure"]), ([1, 9], 4.0))
+        self.assertTrue(report["hata"])
+
+    def test_one_failed_download_keeps_other_frames(self):
+        class Video:
+            toplam = 100
+        @contextlib.contextmanager
+        def part(video, start, end, kind):
+            if start > 50:
+                raise kg.yt.BaglantiHatasi("alınamadı")
+            yield self.clip
+        def shoot(command, zaman_asimi=60):
+            Path(command[-1]).write_bytes(b"png")
+            return 0, ""
+        info = {"video": True, "ses": False, "sure": 2.0, "bicim": "mov"}
+        with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), patch.object(kg, "youtube_kesit", part), \
+                patch.object(kg, "kaynak_bilgisi", return_value=info), patch.object(kg, "calistir", side_effect=shoot):
+            report = kg.kare_raporu(None, [5, 80, 200], self.root / "out", Video())
+        self.assertEqual([(k["istenen"], k["an_sn"]) for k in report["kareler"]], [(5, 5)])
+        self.assertEqual(sorted(report["basarisiz"]), [80, 200])
+
+    def test_scene_scan_reports_its_limits(self):
+        info = {"video": True, "ses": True, "sure": 60.0, "bicim": "mov"}
+        log = lambda n: "".join(f"[Parsed_showinfo_3 @ 0] n:{i} pts_time:{i + 1}\n" for i in range(n))
+        with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), patch.object(kg, "kaynak_bilgisi", return_value=info):
+            with patch.object(kg, "calistir", return_value=(0, log(25))):
+                full = kg.sahne_tara(self.clip, bas=10)
+                self.assertEqual((full["sahneler"][0], len(full["sahneler"]), full["kesildi"], full["tarandi"]), (11, 24, True, 34))
+            with patch.object(kg, "calistir", return_value=(0, log(24))):
+                self.assertEqual((lambda r: (r["kesildi"], r["tarandi"]))(kg.sahne_tara(self.clip, uzunluk=30)), (False, 30))
+                code, out, _ = self.call("kare", self.clip, "--sahneler", "--json")
+                self.assertEqual((code, len(json.loads(out))), (0, 24))  # the plain list of older versions
+            with patch.object(kg, "calistir", return_value=(None, "")):
+                self.assertRaisesRegex(kg.Hata, "180 saniye", kg.sahne_tara, self.clip)
+            self.assertRaisesRegex(kg.Hata, "60.000", kg.sahne_tara, self.clip, bas=61)
+        self.assertEqual(self.call("kare", self.clip, "1", "--baslangic", "3")[0], 1)
+
     def test_templates(self):
         self.assertEqual(len(list(kg.ISTEK_KLASORU.glob("*.txt"))), 6)
         self.assertGreater(len(kg.istek_govdesi(kg.istek_dosyasi("izle-taslak"))), 40)

@@ -5,11 +5,64 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+// Red pictures have a flaw, all others are fine. The answer follows the files
+// that were really staged, so a wrong group or number shows up in the test.
+func gradeByColour(cwd, args string) string {
+	if !strings.HasPrefix(filepath.Base(cwd), "Neon-Images-") || strings.Contains(args, "shot-") || strings.Contains(args, "7.5") {
+		os.Exit(59)
+	}
+	_, tail, ok := strings.Cut(args, "image numbers: ")
+	if !ok {
+		os.Exit(60)
+	}
+	tail, _, _ = strings.Cut(tail, ".")
+	wanted := map[string]bool{}
+	for _, n := range strings.Split(tail, ", ") {
+		wanted[strings.TrimSpace(n)] = true
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil || len(entries) > 8 {
+		os.Exit(61)
+	}
+	var rows []map[string]any
+	for _, entry := range entries {
+		var number int
+		if n, _ := fmt.Sscanf(entry.Name(), "image-%02d.png", &number); n != 1 {
+			os.Exit(62)
+		}
+		f, err := os.Open(entry.Name())
+		if err != nil {
+			os.Exit(63)
+		}
+		pic, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			os.Exit(64)
+		}
+		fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s"}}}}`+"\n", entry.Name())
+		if !wanted[fmt.Sprint(number)] {
+			continue
+		}
+		row := map[string]any{"index": number, "evidence": "looked at it"}
+		if strings.Contains(args, "Maximum per criterion") {
+			score, lost := 9, 1
+			if r, g, _, _ := pic.At(0, 0).RGBA(); r > g {
+				score, lost = 6, 4
+			}
+			row["criteria"] = []map[string]any{{"name": "eyes", "score": score, "evidence": "seen", "to_pass": "repaint", "deductions": []map[string]any{{"where": "left eye", "amount": lost, "reason": "tint"}}}}
+		}
+		rows = append(rows, row)
+	}
+	data, _ := json.Marshal(map[string]any{"answer": "graded by colour", "images": rows})
+	return string(data)
+}
 
 func main() {
 	root := os.Getenv("NEON_TEST_MCP_HOME")
@@ -74,6 +127,9 @@ func main() {
 				}
 				if _, err := os.Stat("private.txt"); err == nil {
 					os.Exit(78)
+				}
+				if _, err := os.Stat("fresh.txt"); err != nil {
+					os.Exit(79)
 				}
 			}
 			if _, err := os.Stat("base.txt"); err != nil {
@@ -158,6 +214,15 @@ func main() {
 				}
 			}
 		}
+	case strings.Contains(args, "Merge notes."):
+		for i := 1; i <= 8; i++ {
+			file := fmt.Sprintf("document-%02d.txt", i)
+			if _, e := os.Stat(file); e != nil {
+				break
+			}
+			fmt.Printf(`{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"DONE","tool_info":{"Parameters":{"Path":"%s"}}}}`+"\n", file)
+		}
+		reply = `{"answer":"merged","evidence":[],"found":false}`
 	case strings.Contains(args, "original line numbers"):
 		for i := 1; i <= 8; i++ {
 			file := fmt.Sprintf("document-%02d.txt", i)
@@ -226,6 +291,8 @@ func main() {
 				reply += " Anahtar kelime depo. https://example.org/help"
 			}
 		}
+	case strings.Contains(args, "scripted-set"):
+		reply = gradeByColour(cwd, args)
 	case strings.Contains(args, "image-01.png"):
 		if !strings.HasPrefix(filepath.Base(cwd), "Neon-Images-") || strings.Contains(args, "left.png") || strings.Contains(args, "right.png") {
 			os.Exit(59)

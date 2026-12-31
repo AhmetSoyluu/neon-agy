@@ -29,12 +29,14 @@ type App struct {
 	nightMatch      func(taskItem) bool
 	nightGate       func() error
 	nightReserve    func() error
+	readStaged      func(a *App, role string, req mediaRequest, files []string) (mediaReply, error) // tests only
 	// Only the terminal's own instance uses this extra cancellation
 	// source while no agy process has the keyboard.
 	probeCtx                   context.Context
 	turnLog                    io.Writer
 	flow                       *automation
 	planAgents                 int
+	wantFindings               bool
 	branchMode                 bool
 	allowedScope               []string
 	specialty                  string

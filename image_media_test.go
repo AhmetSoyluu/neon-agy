@@ -29,35 +29,52 @@ func syntheticStill(t *testing.T, path string, w int) {
 	}
 	mustApply(t, os.WriteFile(path, b.Bytes(), 0600))
 }
+
+// gradeReply runs one model reply about all files through the local checks.
+func gradeReply(t *testing.T, s imageSpec, text string) (string, string) {
+	t.Helper()
+	groups := s.groups()
+	part := &imagePart{}
+	turn := imageTurn{files: groups[0], want: s.graded(0, groups[0]), parts: 1}
+	opened := make([]bool, len(s.Files))
+	for i := range opened {
+		opened[i] = true
+	}
+	s.absorb(part, turn, text, opened)
+	raw, summary, err := s.report(groups, []*imagePart{part})
+	mustApply(t, err)
+	return raw, summary
+}
 func TestImageConsentOrderingAndBinding(t *testing.T) {
 	root := t.TempDir()
 	syntheticStill(t, filepath.Join(root, "örnek 1.png"), 100)
 	syntheticStill(t, filepath.Join(root, "2.jpg"), 110)
 	mustApply(t, os.WriteFile(filepath.Join(root, "bogus.png"), []byte("<script>other</script>"), 0600))
 	args := toolArgs{Kind: "image", Source: "örnek 1.png", Additional: []string{"2.jpg"}, ScoreMax: 10}
-	if _, e := mediaInput(root, args); e == nil {
+	if _, e := mediaInput([]string{root}, args); e == nil {
 		t.Fatal("missing upload consent")
 	}
 	args.AllowUpload = true
-	spec, e := mediaInput(root, args)
+	spec, e := mediaInput([]string{root}, args)
 	mustApply(t, e)
 	for _, path := range []string{"../outside.png", "bogus.png", "ÖRNEK 1.PNG", "https://example.com/2.jpg", "2.jpg:stream"} {
 		bad := args
 		bad.Additional = []string{path}
-		if _, e := mediaInput(root, bad); e == nil {
+		if _, e := mediaInput([]string{root}, bad); e == nil {
 			t.Fatal(path)
 		}
 	}
 	for _, kind := range []string{"video", "audio"} {
 		bad := args
 		bad.Kind = kind
-		if _, e := mediaInput(root, bad); e == nil {
+		if _, e := mediaInput([]string{root}, bad); e == nil {
 			t.Fatal("ignored extra files")
 		}
 	}
 	dir := t.TempDir()
-	images, e := stageImages(root, spec, dir)
+	images, e := loadImages(spec)
 	mustApply(t, e)
+	mustApply(t, images.process([]string{root}, images.groups()[0], dir, true))
 	if len(images.Files) != 2 || images.Files[1].Width != 110 || images.Files[0].Width != 100 {
 		t.Fatal(images)
 	}
@@ -69,7 +86,7 @@ func TestImageConsentOrderingAndBinding(t *testing.T) {
 		}
 	}
 	syntheticStill(t, filepath.Join(root, "2.jpg"), 120)
-	if _, e = stageImages(root, spec, t.TempDir()); e == nil {
+	if e = images.process([]string{root}, images.groups()[0], t.TempDir(), true); e == nil {
 		t.Fatal("changed after approval")
 	}
 }
@@ -104,14 +121,13 @@ func TestImageReadRequiresAllDistinctFiles(t *testing.T) {
 func TestImageScores(t *testing.T) {
 	spec := imageSpec{ScoreMax: 10, Files: make([]imageSource, 2)}
 	ok := `{"answer":"A","images":[{"index":2,"score":4.5,"evidence":"small"},{"index":1,"score":9,"evidence":"clear"}]}`
-	val, summary, e := spec.report(ok)
-	mustApply(t, e)
+	val, summary := gradeReply(t, spec, ok)
 	if summary != "A" || !strings.Contains(val, "4.5") {
 		t.Fatal(val)
 	}
 	for _, bad := range []string{"not json", strings.Replace(ok, "4.5", "10.5", 1), strings.Replace(ok, "4.5", "null", 1), strings.Replace(ok, "2", "1", 1)} {
-		if _, _, e := spec.report(bad); e == nil {
-			t.Fatal(bad)
+		if raw, _ := gradeReply(t, spec, bad); !strings.Contains(raw, `"status":"invalid"`) {
+			t.Fatal(bad, raw)
 		}
 	}
 }
@@ -127,14 +143,13 @@ func TestImageToolAndUnscoredComparison(t *testing.T) {
 		t.Fatal("neon_image missing")
 	}
 	spec := imageSpec{Files: make([]imageSource, 2)}
-	raw, _, e := spec.report(`{"answer":"compare","images":[{"index":1,"evidence":"red"},{"index":2,"evidence":"blue"}]}`)
-	mustApply(t, e)
+	raw, _ := gradeReply(t, spec, `{"answer":"compare","images":[{"index":1,"evidence":"red"},{"index":2,"evidence":"blue"}]}`)
 	var result struct{ Images []imageOpinion }
 	mustApply(t, json.Unmarshal([]byte(raw), &result))
 	if !result.Images[0].Read || result.Images[1].Evidence != "blue" || result.Images[0].Evidence != "red" {
 		t.Fatal(raw)
 	}
-	if _, _, e = spec.report("just the first image"); e == nil {
+	if raw, _ = gradeReply(t, spec, "just the first image"); strings.Count(raw, "yanıt geçerli JSON değildi") != 2 {
 		t.Fatal("no per-image findings")
 	}
 }

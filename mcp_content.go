@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
+	"unicode"
 )
 
 // Use value-bearing patterns for requests and model output. The more
@@ -16,7 +21,7 @@ var secretContent = regexp.MustCompile(
 		`|(?P<bearer>\bbearer[ \t]+[a-z0-9._~+/=-]{8,})` +
 		`|(?P<url_credentials>[a-z][a-z0-9+.-]*://[^\s/:@?#]+:[^\s/@?#]+@)` +
 		`|(?P<jwt>\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})` +
-		`|(?P<connection_secret>[;"'](?:pwd=[^\s;"'$%{</]|(?:accountkey|sharedaccesskey)=[^\s;"'$%{<]))` +
+		`|(?P<connection_secret>[;"'][ \t]*(?:pwd=[^\s;"'$%{</]|(?:accountkey|sharedaccesskey)=[^\s;"'$%{<]))` +
 		`|(?P<credential_assignment>(?:(?:^|[^\pL\pN])(?P<credential_name>api[ _-]?key|password|passwd|parola|ş[iİı]fre|anahtar|(?:client[ _-]?)?secret|(?:(?:access|auth|refresh|id)[ _-]?)?token|(?:private|access|secret)[ _-]?key)|[?&]key)["']?\s*[:=]\s*["']?[^\s"',;}\]]+)`)
 
 // Embedded JSON (media findings, image evidence and checkpoint responses)
@@ -47,12 +52,13 @@ const plainText = `(?:'\pL+(?: [\pL.,?!’-]+)+'|"\pL+(?:['’]\pL+)?(?: [\pL.,?
 var plainKeyText = regexp.MustCompile(`^[ \t]*:[ \t]*(?:\[[ \t]*` + plainText + `,[ \t]*` + plainText + `|\{[ \t]*[\pL_]+[ \t]*:[ \t]*` + plainText + `,[ \t]*[\pL_]+\([\pL_, \t]*\)[ \t]*\{)`)
 
 // Python and typed parameters: a known type name, or a whole line that only
-// stores the result of a call. The type list is closed on purpose.
-var codeTyped = regexp.MustCompile(`^[ \t]*:[ \t]*(?:str|int|float|bool|bytes|object|Any|string|number|boolean)(?:[ \t]*\|[ \t]*(?:None|null|undefined))?[ \t]*(?:[,)]|=[ \t]*(?:None|null)[ \t]*[,)]|\r?\n|$)`)
-var codeResult = regexp.MustCompile(`^[ \t]+=[ \t]+` + codeName + `\((?:[\pL_][\pL_.]*(?:\([\pL_., \t]*\))?(?:,[ \t]*[\pL_][\pL_.]*)*)?\)[ \t]*(?:\r?\n|$)`)
+// stores the result of a call. Inside JSON the line ends with its string. The
+// type list is closed on purpose.
+var codeTyped = regexp.MustCompile(`^[ \t]*:[ \t]*(?:str|int|float|bool|bytes|object|Any|string|number|boolean)(?:[ \t]*\|[ \t]*(?:None|null|undefined))?[ \t]*(?:[,)]|=[ \t]*(?:None|null)[ \t]*[,)]|"[ \t]*[,}\]]|\r?\n|$)`)
+var codeResult = regexp.MustCompile(`^[ \t]+=[ \t]+` + codeName + `\((?:[\pL_][\pL_.]*(?:\([\pL_., \t]*\))?(?:,[ \t]*[\pL_][\pL_.]*)*)?\)[ \t]*(?:"[ \t]*[,}\]]|\r?\n|$)`)
 var codeNextLine = regexp.MustCompile("^(?:[\\pL_$@})\\]]|```|\"[ \t]*[,}\\]])")
 var codeWordOperator = regexp.MustCompile(`(?i)^(?:or|and|xor)\b`)
-var codeLineStart = regexp.MustCompile(`^[+-]?[ \t]*$`)
+var codeLineStart = regexp.MustCompile(`(?:^|")[+-]?[ \t]*$`)
 
 // A statement can go on in the next line: a method chain, "|| 'value'" or
 // "= 'value'". Accept only a next line that clearly starts something new.
@@ -86,10 +92,10 @@ func codeAssignment(text string, start, end int) bool {
 	if codeCompared.MatchString(after) || codeShortDeclared.MatchString(after) {
 		return true
 	}
-	if m := codeTyped.FindStringIndex(after); m != nil && (strings.ContainsRune(",)", rune(after[m[1]-1])) || statementEnds(text, end+m[1])) {
+	if m := codeTyped.FindStringIndex(after); m != nil && (strings.ContainsRune(",)}]", rune(after[m[1]-1])) || statementEnds(text, end+m[1])) {
 		return true
 	}
-	if m := codeResult.FindStringIndex(after); m != nil && codeLineStart.MatchString(before) && statementEnds(text, end+m[1]) {
+	if m := codeResult.FindStringIndex(after); m != nil && codeLineStart.MatchString(before) && (strings.ContainsRune(",}]", rune(after[m[1]-1])) || statementEnds(text, end+m[1])) {
 		return true
 	}
 	if codeAssigned.MatchString(after) && (codeDeclared.MatchString(before) || name == "anahtar" && codeMember.MatchString(before)) {
@@ -155,4 +161,159 @@ func checkMCPReport(report, summary string) error {
 		return err
 	}
 	return checkMCPContent("özet", summary)
+}
+
+// secretLines returns the line numbers that match the filter, at most ten.
+func secretLines(text string) []int {
+	lines := strings.Split(text, "\n")
+	var hits []int
+	for i, l := range lines {
+		if credentialRule(l) != "" {
+			if hits = append(hits, i+1); len(hits) == 10 {
+				break
+			}
+		}
+	}
+	if hits != nil || len(text) > 2<<20 {
+		return hits
+	}
+	// A name and its value can stand on different lines. Find the first line
+	// that completes the match.
+	i := sort.Search(len(lines), func(n int) bool { return credentialRule(strings.Join(lines[:n+1], "\n")) != "" })
+	if i < len(lines) {
+		return []int{i + 1}
+	}
+	return nil
+}
+
+const withheldLine = "[gizli satır çıkarıldı]"
+
+var pemBlock = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+
+// withholder removes matching lines from the text of one model answer. A value
+// from a removed line is also removed where the answer repeats it alone.
+type withholder struct {
+	lines  int
+	values []string
+	refuse bool
+	kept   bool // some text of the answer is still there
+}
+
+func (w *withholder) clean(text string) string {
+	if pemBlock.MatchString(text) || credentialRule(text) == "xml_credential" {
+		w.refuse = true
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if line == withheldLine {
+			continue
+		}
+		if credentialRule(line) != "" {
+			w.remember(line)
+		} else if !slices.ContainsFunc(w.values, func(v string) bool { return strings.Contains(line, v) }) {
+			w.kept = w.kept || strings.IndexFunc(line, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
+			continue
+		}
+		lines[i] = withheldLine
+		w.lines++
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (w *withholder) remember(line string) {
+	if strings.Contains(line, `\`) {
+		line = contentEscapes.Replace(line)
+	}
+	for _, at := range secretContent.FindAllStringIndex(line, -1) {
+		hit := line[at[0]:at[1]]
+		if !strings.HasSuffix(hit, "@") {
+			// Some rules match only the first letters of a value.
+			rest, _, _ := strings.Cut(line[at[1]:], " ")
+			hit += rest
+		}
+		for _, value := range strings.FieldsFunc(hit, func(r rune) bool { return strings.ContainsRune(" \t:=\"'&@;,", r) }) {
+			value = strings.Trim(value, "./")
+			if len(value) >= 6 && strings.ContainsAny(value, "0123456789") && !slices.Contains(w.values, value) {
+				w.values = append(w.values, value)
+			}
+		}
+	}
+}
+
+func (w *withholder) walk(v any) any {
+	switch x := v.(type) {
+	case string:
+		return w.clean(x)
+	case json.Number:
+		w.kept = true
+	case []any:
+		for i := range x {
+			x[i] = w.walk(x[i])
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			x[k] = w.walk(x[k])
+		}
+	}
+	return v
+}
+
+// withholdLines keeps a paid answer when the filter matches single lines of
+// it. JSON is cleaned inside its strings, so its shape stays valid. The answer
+// is still refused when anything matches afterwards, when nothing is left, and
+// always for private keys and XML credentials. No matching text is returned.
+func withholdLines(text string) (string, int, error) { return new(withholder).answer(text) }
+
+// answer cleans one text and keeps the found values for the next one. The
+// summary, another recording or another group of pictures can repeat a value
+// without its name.
+func (w *withholder) answer(text string) (string, int, error) {
+	w.lines, w.refuse, w.kept = 0, false, false
+	var val any
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	structured := json.Valid([]byte(text)) && dec.Decode(&val) == nil
+	plain := text
+	switch val.(type) {
+	case []any, map[string]any:
+		plain = jsonLine(val) // an escaped letter must not hide a name
+	default:
+		structured = false
+	}
+	refused := checkMCPReport(text, "")
+	if refused == nil && plain != text {
+		refused = checkMCPReport(plain, "")
+	}
+	if refused == nil {
+		if !slices.ContainsFunc(w.values, func(v string) bool { return strings.Contains(plain, v) }) {
+			return text, 0, nil
+		}
+		refused = errors.New("rapor reddedildi: gizli değer algılandı")
+	}
+	if len(text) > maxMCPReport || credentialRule(text) == "xml_credential" || credentialRule(plain) == "xml_credential" {
+		return "", 0, refused
+	}
+	// The second pass finds repeated values in front of the removed line.
+	for range 2 {
+		w.kept = false
+		if structured {
+			val = w.walk(val)
+		} else {
+			text = w.clean(text)
+		}
+	}
+	if structured {
+		text = jsonLine(val)
+	}
+	if w.refuse || w.lines == 0 || !w.kept || credentialRule(text) != "" {
+		return "", 0, refused
+	}
+	return text, w.lines, nil
+}
+
+// jsonLine returns one line of JSON for a value that always encodes.
+func jsonLine(v any) string {
+	line, _ := marshalReply(v)
+	return line
 }

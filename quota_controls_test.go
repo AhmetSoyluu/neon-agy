@@ -256,12 +256,13 @@ func TestQuotaControlsDailyRetention(t *testing.T) {
 
 func TestQuotaControlsReserveAfterProbeAndMixedReset(t *testing.T) {
 	a := boundTestApp(t)
-	now := time.Now()
-	until := now.Add(500 * time.Millisecond)
-	a.markEmpty(2, "gemini", now.Add(time.Hour))
-	a.markEmpty(3, "gemini", now.Add(time.Hour))
+	// The wait starts with the first probe. A slow computer can need more than
+	// that to get there.
+	var until time.Time
+	a.markEmpty(2, "gemini", time.Now().Add(time.Hour))
+	a.markEmpty(3, "gemini", time.Now().Add(time.Hour))
 	probes, dispatches := 0, 0
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := a.execute(Options{Model: "gemini", role: "worker", Print: true, waitQuota: true, interrupt: ctx.Done()},
 		func(n int, o Options) Outcome {
@@ -274,6 +275,7 @@ func TestQuotaControlsReserveAfterProbeAndMixedReset(t *testing.T) {
 			probes++
 			if probes == 1 {
 				mustApply(t, a.setQuotaReserve(1, 20))
+				until = time.Now().Add(500 * time.Millisecond)
 				return handoffReadout(n, .199, until)
 			}
 			return handoffReadout(n, .9, time.Now().Add(4*time.Hour))

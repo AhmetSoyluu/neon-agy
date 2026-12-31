@@ -94,8 +94,10 @@ func (s *mediaStream) save(data []byte) error {
 	if !chunk.valid("video") {
 		return invalid
 	}
-	if err := checkMCPContent("medya dilimi", string(ev.Record)); err != nil {
-		return err
+	if checkMCPContent("medya dilimi", string(ev.Record)) != nil {
+		// Do not store it. The final report still goes through the filter and
+		// loses only the matching lines, not the whole paid job.
+		return nil
 	}
 	return s.app.alter(func(b *board) error {
 		t := b.find(s.id)
@@ -105,6 +107,9 @@ func (s *mediaStream) save(data []byte) error {
 		d := t.Delegate
 		if e := d.allowed(b); e != nil {
 			return e
+		}
+		if d.Kind == "audio" && chunk.Proof.Silent {
+			return invalid
 		}
 		progress := d.MediaProgress
 		if s.index > 0 {

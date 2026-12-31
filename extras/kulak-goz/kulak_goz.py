@@ -314,7 +314,7 @@ def kaynak_bilgisi(yol):
                            "format=format_name,duration,start_time:stream=codec_type,duration:stream_disposition=attached_pic",
                            "-of", "json", str(yol)])
     if kod != 0:
-        raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
+        raise Hata(f"ffprobe dosyayı okuyamadı: {yol}\n{cikti.strip()[-300:]}".strip())
     try:
         veri = json.loads(cikti[cikti.find("{"):])
         sure = float(veri["format"]["duration"])
@@ -438,17 +438,23 @@ def _saat_komutu(ffmpeg, en, boy, cikti, crf):
             "-crf", str(crf), "-pix_fmt", "yuv420p", "-an", str(cikti)]
 
 
-def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bicim=None):
+def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bicim=None, ses_yok=False):
     komut = [ffmpeg, "-v", "error", "-y", "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}",
              *kaynak_girdisi(kaynak, bicim)]
     olcek = f"fps={ayar['fps']},scale=-2:{ayar['yukseklik']}"
     if saat:
-        komut += ["-i", str(saat), "-filter_complex",
+        komut += ["-i", str(saat)]
+    if ses_yok:
+        # Okuma kanıtı her dilimde iki katman ister. Sessiz iz yalnız kopyaya eklenir.
+        komut += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    if saat:
+        komut += ["-filter_complex",
                   f"[0:v:0]{olcek}[a];[a][1:v:0]overlay=main_w-overlay_w-6:6:eof_action=repeat[v]",
                   "-map", "[v]"]
     else:
         komut += ["-vf", olcek, "-map", "0:v:0"]
-    komut += ["-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(ayar["crf"]),
+    komut += ["-map", f"{2 if saat else 1}:a:0", "-shortest"] if ses_yok else ["-map", "0:a:0?"]
+    komut += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(ayar["crf"]),
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2", "-t", f"{uzunluk:.3f}",
               "-map_metadata", "-1", "-movflags", "+faststart", str(cikti)]
     return komut
@@ -489,7 +495,7 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
     return kod
 
 
-def _dilim_bos(ffprobe, dosya, tur):
+def _dilim_bos(ffprobe, dosya, tur, ses_yok=False):
     """Kaynak bildirdiği süreden önce bittiyse dilimde ondan gelen ses ya da görüntü olmaz."""
     kod, cikti = calistir([ffprobe, "-v", "error", "-show_entries", "stream=codec_type,nb_frames",
                            "-of", "json", str(dosya)])
@@ -499,7 +505,8 @@ def _dilim_bos(ffprobe, dosya, tur):
         akislar = json.loads(cikti[cikti.find("{"):]).get("streams") or []
     except (ValueError, AttributeError):
         return False
-    aranan = {"audio"} if tur == "ses" else {"audio", "video"}  # sesin saat görüntüsü kaynaktan gelmez
+    # Sesin saat görüntüsü ve sessiz videoya eklenen ses kaynaktan gelmez.
+    aranan = {"audio"} if tur == "ses" else {"video"} if ses_yok else {"audio", "video"}
     for akis in akislar:
         if isinstance(akis, dict) and akis.get("codec_type") in aranan:
             kare = str(akis.get("nb_frames", ""))
@@ -568,10 +575,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
         tur = "video" if bilgi["video"] else "ses"
     if tur == "ses" and not bilgi["ses"]:
         raise Hata("Bu dosyada ses izi yok; dinlenecek bir şey bulunamadı.")
-    if tur == "video" and not bilgi["ses"] and os.environ.get("NEON_KG_DELEGATE"):
-        raise Hata("Bu videoda ses izi yok. Yalnız görüntü için kare komutunu kullanın.")
     if tur == "video" and not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok. Yalnız ses için `dinle` kullan.")
+    ses_yok = tur == "video" and not bilgi["ses"]
     if bilgi["sure"] > EN_UZUN_SURE:
         raise Hata(f"Dosya {sure_metni(bilgi['sure'])} uzunluğunda görünüyor; en çok {EN_UZUN_SURE // 3600} "
                    "saatlik dosya dilimlenir. Uzun kaydı önce parçalara böl.")
@@ -586,6 +592,8 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
         raise Hata("Kesit kaynak süresinin dışında.")
     if kesit_bas or kesit_sure is not None:
         imza["kesit"] = [kesit_bas, kesit_son]
+    if ses_yok:
+        imza["kaynak_sessiz"] = True
     plan_yolu = klasor / "plan.json"
     if plan_yolu.is_file():
         try:
@@ -625,7 +633,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
         if kod == 0:
             komut = (_ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bilgi["bicim"]) if tur == "ses"
                      else _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti,
-                                              saat if ayar.get("saat") else None, bilgi["bicim"]))
+                                              saat if ayar.get("saat") else None, bilgi["bicim"], ses_yok))
             kod = _ffmpeg(komut, gunluk, zaman_asimi)
         saat.unlink(missing_ok=True)
         if kod is None:
@@ -633,7 +641,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
                        f"{gunluk_kuyrugu(gunluk)}")
         if kod != 0 or not cikti.is_file():
             raise Hata(f"ffmpeg dilim {no} için hata verdi:\n{gunluk_kuyrugu(gunluk)}")
-        if no > 1 and _dilim_bos(ffprobe, cikti, tur):
+        if no > 1 and _dilim_bos(ffprobe, cikti, tur, ses_yok):
             # Boş dilim modele gitmez (boşa bir Neon medya isteği olurdu). Kaynak bildirdiği süreden önce
             # gerçekten bittiyse dilimleme durur; kayıtta yalnız bir boşluk varsa sonraki dilimlere geçilir.
             cikti.unlink(missing_ok=True)
@@ -667,6 +675,8 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False, saat_ofs
     plan = {"surum": 1, "tur": tur, "kaynak": str(kaynak), "sure": round(sure, 3),
             "saatli": tur == "ses" or bool(ayar.get("saat")), "ayar": ayar, "imza": imza,
             "dilimler": dilimler, "olusturma": datetime.now().isoformat(timespec="seconds")}
+    if ses_yok:
+        plan["kaynak_sessiz"] = True
     plan_yolu.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     plan["klasor"] = str(klasor)
     return plan
@@ -717,6 +727,10 @@ def istem_kur(govde, dosya, plan, dilim, dil="tr", tarz=None):
     parcalar = [ON_SOZ.format(dosya=dosya)]
     if plan["tur"] == "ses":
         parcalar.append("The picture only shows a running clock; the content to review is the audio.")
+    if plan.get("kaynak_sessiz"):
+        parcalar.append("The recording has no audio track. The silence in this copy was added for playback. "
+                        "Judge only the picture and report nothing about sound, except that there is none if "
+                        "the task asks about it.")
     uzun = plan["sure"] >= 3600
     if plan["saatli"]:
         parcalar.append("The on-screen clock shows the position in the full recording. Give every time "
@@ -1052,6 +1066,8 @@ def incele(komut, args, video=None):
                 if not bilgi["video"] or not bilgi["ses"]:
                     raise Hata("Eksik kesit katmanı.")
                 sonuc["length_ms"] = int(bilgi["sure"] * 1000)
+                if plan.get("kaynak_sessiz"):
+                    sonuc["kaynak_sessiz"] = True
             print(json.dumps(sonuc, ensure_ascii=False))
         else:
             print("\n--- ilk dilimin istek metni ---\n" + istem_kur(govde, dilimler[0]["dosya"], plan,
@@ -1090,7 +1106,8 @@ def incele(komut, args, video=None):
                 if (eski.get("durum") == "tamam" and eski.get("okundu") is True
                         and eski.get("hesap") in (1, 2, 3) and not eski.get("ihlal")
                         and (not (video or devir) or (isinstance(eski.get("kanit"), dict)
-                                          and eski["kanit"].get("ses") is True
+                                          and (eski["kanit"].get("ses") is True
+                                               or plan.get("kaynak_sessiz") and eski["kanit"].get("kaynak_sessiz") is True)
                                           and eski["kanit"].get("goruntu") is True))
                         and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None):
                     return dilim, eski, True
@@ -1111,6 +1128,9 @@ def incele(komut, args, video=None):
                         or (kayit.get("okundu") and bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None)):
                     kayit = tek_cagri(neon, model, istem + "\nRead full frames and audio ranges without gaps. Return valid JSON.",
                                       calisma, dilim["dosya"], args.zaman_asimi, kesit=True)
+            if plan.get("kaynak_sessiz") and kayit.get("kanit"):
+                # Model yalnız bizim eklediğimiz sessizliği dinledi.
+                kayit["kanit"].update(ses=False, kaynak_sessiz=True)
             if devir and "çağrı sınırı" in str(kayit.get("hata", "")):
                 dur = "devir çağrı bütçesi dolduğu için çağrılmadı"
             if kayit.get("kota"):
@@ -1177,6 +1197,8 @@ def incele(komut, args, video=None):
             if (t is not None and plan["baslangic"] <= t < plan["bitis"] and
                     b.get("zaman_notu") not in ("dilim_disi", "saat_aralik_disi")):
                 b["baglanti"] = f"{video.bag.url}&t={int(t)}s"
+    if plan.get("kaynak_sessiz"):
+        rapor["kaynak_sessiz"] = True
     rapor.update(durum="eksik" if basarisiz else "tamam", okundu=not basarisiz)
     (sonuc_kok / "bulgular.json").write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
     (sonuc_kok / "bulgular.md").write_text(bulgular_md(rapor), encoding="utf-8")
@@ -1289,20 +1311,24 @@ def youtube_sor(args, video):
     return incele("izle", uzun, video)
 
 
+def yakin_gruplar(anlar):
+    """Close timestamps share one download. Two far-apart frames should not fetch a whole movie."""
+    gruplar = []
+    for an in sorted(anlar):
+        if not gruplar or an - gruplar[-1][0] > 30:
+            gruplar.append([])
+        gruplar[-1].append(an)
+    return gruplar
+
+
 def youtube_kareleri(video, anlar, hedef, cevre):
     if any(zaman_oku(t) is None or not isinstance(t, (int, float)) or t >= video.toplam for t in anlar):
         raise Hata("Kare zamanı videonun içinde olmalı.")
     hedef = hedef or youtube_dizini(video) / "kareler"
-    anlar = sorted({round(max(0, min(t + d, video.toplam - 0.05)), 3)
-                    for t in anlar for d in (-cevre, 0, cevre)})
-    # Group close timestamps. Two far-apart frames should not fetch a whole movie.
-    gruplar = []
-    for an in anlar:
-        if not gruplar or an - gruplar[-1][0] > 30:
-            gruplar.append([])
-        gruplar[-1].append(an)
+    anlar = {round(max(0, min(t + d, video.toplam - 0.05)), 3)
+             for t in anlar for d in (-cevre, 0, cevre)}
     cikanlar = []
-    for grup in gruplar:
+    for grup in yakin_gruplar(anlar):
         bas, son = max(0, grup[0] - 1), min(video.toplam, grup[-1] + 1)
         with youtube_kesit(video, bas, son, "kare") as kaynak:
             cikanlar += kare_cikar(kaynak, [an - bas for an in grup], hedef, ofset=bas)
@@ -1313,8 +1339,9 @@ def youtube_ac(args):
     girdi = getattr(args, "dosya", None) or getattr(args, "video", None)
     bag = yt.ayristir(girdi) if girdi else None
     if not bag:
-        if getattr(args, "komut", "") not in ("izle", "dinle") and (getattr(args, "baslangic", None) is not None or getattr(args, "sure", None) is not None):
-            raise Hata("--baslangic ve --sure yerel izle veya dinle için kullanılabilir.")
+        aralikli = getattr(args, "komut", "") in ("izle", "dinle") or getattr(args, "sahneler", False)
+        if not aralikli and (getattr(args, "baslangic", None) is not None or getattr(args, "sure", None) is not None):
+            raise Hata("--baslangic ve --sure yerel dosyada izle, dinle veya sahne taraması için kullanılabilir.")
         return None
     if args.komut == "hazirla":
         raise Hata("YouTube hazırlığı otomatiktir. Planı görmek için izle veya dinle ile --kuru kullanın.")
@@ -1375,6 +1402,85 @@ def komut_sor(args, kaynak=None, plan=None):
 
 # ---------------------------------------------------------------- kare
 
+def kare_yolu(hedef, an_sn):
+    dakika, sn = divmod(an_sn, 60)
+    return Path(hedef) / f"kare-{int(dakika):02d}m{sn:06.3f}s.png"
+
+
+KARE_YOK = "bu anda görüntü yok"
+
+
+def kare_yaz(ffmpeg, video, bilgi, t, yol):
+    """Tek kareyi yazar. Başarısızsa nedeni döndürür ve yarım dosya bırakmaz."""
+    kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}",
+                           *kaynak_girdisi(video, bilgi.get("bicim")), "-frames:v", "1", str(yol)],
+                          zaman_asimi=120)
+    if kod == 0 and yol.is_file() and yol.stat().st_size:
+        return ""
+    yol.unlink(missing_ok=True)
+    if kod is None:
+        return "ffmpeg 120 saniyede bitmedi"
+    return gunluk_sonu(cikti) or KARE_YOK
+
+
+def kare_raporu(kaynak, anlar, hedef, video=None):
+    """Her an için ayrı sonuç. Bozuk ya da videonun dışındaki bir an diğer kareleri düşürmez."""
+    ffmpeg, _ = ffmpeg_gerekli()
+    hedef = Path(hedef)
+    hedef.mkdir(parents=True, exist_ok=True)
+    rapor = {"kareler": [], "basarisiz": [], "hata": ""}
+
+    def dusur(an, neden):
+        rapor["basarisiz"].append(an)
+        rapor["hata"] = rapor["hata"] or neden
+
+    def cikar(dosya, bilgi, grup, bas):
+        for an in grup:
+            yol = kare_yolu(hedef, an)
+            ilk = t = max(0.0, min(an - bas, bilgi["sure"] - 0.05))
+            neden = kare_yaz(ffmpeg, dosya, bilgi, t, yol)
+            # Son kare, bildirilen süreden bir kare boyu önce başlar. Düşük kare hızında bu fark büyüktür.
+            for geri in (0.1, 0.25, 0.5, 1.0):
+                if neden != KARE_YOK or ilk < bilgi["sure"] - 1.1 or ilk < geri:
+                    break
+                t = ilk - geri
+                neden = kare_yaz(ffmpeg, dosya, bilgi, t, yol)
+            if neden:
+                dusur(an, neden)
+            else:
+                rapor["kareler"].append({"istenen": an, "an_sn": round(t + bas, 3), "dosya": str(yol)})
+
+    if video:
+        rapor["sure"] = video.toplam
+    else:
+        kaynak = Path(kaynak).expanduser().resolve()
+        if not kaynak.is_file():
+            raise Hata(f"Video bulunamadı: {kaynak}")
+        bilgi = kaynak_bilgisi(kaynak)
+        if not bilgi["video"]:
+            raise Hata("Bu dosyada görüntü yok; kare çıkarılamaz.")
+        rapor["sure"] = round(bilgi["sure"], 3)
+    icinde = []
+    for an in sorted(set(anlar)):
+        if an <= rapor["sure"]:
+            icinde.append(an)
+        else:
+            dusur(an, "zaman videonun dışında")
+    if not video:
+        cikar(kaynak, bilgi, icinde, 0)
+        return rapor
+    for grup in yakin_gruplar(icinde):
+        bas, son = max(0, grup[0] - 1), min(video.toplam, grup[-1] + 1)
+        try:
+            with youtube_kesit(video, bas, son, "kare") as parca:
+                cikar(parca, kaynak_bilgisi(parca), grup, bas)
+        except (Hata, yt.BaglantiHatasi) as hata:
+            for an in grup:
+                if all(k["istenen"] != an for k in rapor["kareler"]) and an not in rapor["basarisiz"]:
+                    dusur(an, str(hata))
+    return rapor
+
+
 def kare_cikar(video, anlar, hedef, cevre=0.0, ofset=0):
     ffmpeg, _ = ffmpeg_gerekli()
     video = Path(video).expanduser().resolve()
@@ -1390,39 +1496,64 @@ def kare_cikar(video, anlar, hedef, cevre=0.0, ofset=0):
         for t in ([an - cevre, an, an + cevre] if cevre else [an]):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             an_sn = t + ofset
-            dakika, sn = divmod(an_sn, 60)
-            yol = hedef / f"kare-{int(dakika):02d}m{sn:06.3f}s.png"
-            kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}",
-                                   *kaynak_girdisi(video, bilgi.get("bicim")), "-frames:v", "1", str(yol)],
-                                  zaman_asimi=120)
-            if kod != 0 or not yol.is_file():
-                raise Hata(f"{sure_metni(t)} anındaki kare çıkarılamadı: {cikti.strip()[-300:]}")
+            yol = kare_yolu(hedef, an_sn)
+            neden = kare_yaz(ffmpeg, video, bilgi, t, yol)
+            if neden:
+                raise Hata(f"{sure_metni(t)} anındaki kare çıkarılamadı: {neden}")
             cikanlar.append({"an_sn": round(an_sn, 3), "an": sure_metni(an_sn), "dosya": str(yol)})
     return cikanlar
 
 
+SAHNE_SINIRI = 24
+
+
+def sahne_tara(yol, esik=0.32, bas=0.0, uzunluk=None):
+    """Kesme anları ve taramanın nereye kadar geçerli olduğu."""
+    kaynak = Path(yol).expanduser().resolve()
+    if not kaynak.is_file():
+        raise Hata(f"Video bulunamadı: {kaynak}")
+    bilgi = kaynak_bilgisi(kaynak)
+    if not bilgi["video"]:
+        raise Hata("Görüntü bulunamadı.")
+    ffmpeg, _ = ffmpeg_gerekli()
+    if not 0 < esik <= 1:
+        raise Hata("Sahne eşiği 0’dan büyük ve en fazla 1 olmalı.")
+    son = bilgi["sure"] if uzunluk is None else min(bilgi["sure"], bas + uzunluk)
+    if not 0 <= bas < son:
+        raise Hata(f"Başlangıç videonun dışında. Video {bilgi['sure']:.3f} saniye.")
+    aralik = ["-ss", f"{bas:.3f}", "-t", f"{son - bas:.3f}"] if bas or uzunluk is not None else []
+    # RGB includes chroma changes even when the two frames have similar luma.
+    # Sınırdan bir fazlası, listenin kesilip kesilmediğini gösterir.
+    kod, cikti = calistir([ffmpeg, "-nostdin", "-nostats", "-v", "info", *aralik,
+        *kaynak_girdisi(kaynak, bilgi["bicim"]), "-an", "-vf",
+        f"scale=320:-2,format=rgb24,select='gt(scene,{esik})',showinfo", "-frames:v", str(SAHNE_SINIRI + 1),
+        "-fps_mode", "vfr", "-f", "null", "-"], zaman_asimi=180)
+    if kod is None:
+        raise Hata("Sahne taraması 180 saniyede bitmedi. Başlangıç ve süre vererek daha kısa bir bölüm tarayın.")
+    if kod != 0:
+        raise Hata("Sahne taraması başarısız. " + gunluk_sonu(cikti))
+    anlar = [round(bas + float(x), 3) for x in re.findall(r"Parsed_showinfo[^\n]*?pts_time:\s*([0-9.]+)", cikti)]
+    kesildi = len(anlar) > SAHNE_SINIRI
+    anlar = anlar[:SAHNE_SINIRI]
+    return {"sahneler": anlar, "kesildi": kesildi, "tarandi": anlar[-1] if kesildi else round(son, 3),
+            "sure": round(bilgi["sure"], 3)}
+
+
+def gunluk_sonu(cikti, satir=4):
+    return "\n".join(cikti.strip().splitlines()[-satir:])[-400:]
+
+
 def komut_kare(args, video=None):
+    bas, uzunluk = getattr(args, "baslangic", None), getattr(args, "sure", None)
     if getattr(args, "sahneler", False):
         if video:
             raise Hata("Sahne taraması yerel video gerektirir.")
-        kaynak = Path(args.video).resolve()
-        bilgi = kaynak_bilgisi(kaynak)
-        if not bilgi["video"]:
-            raise Hata("Görüntü bulunamadı.")
-        ffmpeg, _ = ffmpeg_gerekli()
-        esik = getattr(args, "sahne_esigi", 0.32)
-        if not 0 < esik <= 1:
-            raise Hata("Sahne eşiği 0’dan büyük ve en fazla 1 olmalı.")
-        # RGB includes chroma changes even when the two frames have similar luma.
-        kod, cikti = calistir([ffmpeg, "-nostdin", "-nostats", "-v", "info",
-            *kaynak_girdisi(kaynak, bilgi["bicim"]), "-an", "-vf",
-            f"scale=320:-2,format=rgb24,select='gt(scene,{esik})',showinfo", "-frames:v", "24",
-            "-fps_mode", "vfr", "-f", "null", "-"], zaman_asimi=180)
-        if kod != 0:
-            raise Hata("Sahne taraması başarısız.")
-        print(json.dumps([round(float(x), 3) for x in re.findall(
-            r"Parsed_showinfo[^\n]*?pts_time:\s*([0-9.]+)", cikti)][:24]))
+        sonuc = sahne_tara(args.video, getattr(args, "sahne_esigi", 0.32), yt.zaman(bas) if bas else 0.0,
+                           yt.zaman(uzunluk) if uzunluk else None)
+        print(json.dumps(sonuc if getattr(args, "rapor", False) else sonuc["sahneler"]))
         return 0
+    if bas is not None or uzunluk is not None:
+        raise Hata("--baslangic ve --sure kare komutunda yalnız --sahneler ile kullanılır.")
     anlar = []
     for metin in args.anlar:
         t = zaman_oku(metin)
@@ -1448,6 +1579,11 @@ def komut_kare(args, video=None):
         raise Hata("En az bir an ya da --bulgular ver.")
     if not math.isfinite(args.cevre) or args.cevre < 0:
         raise Hata("Kare çevresi sıfır ya da pozitif olmalı.")
+    if getattr(args, "rapor", False):
+        if not hedef or args.cevre:
+            raise Hata("--rapor için --is gerekir, --cevre kullanılamaz.")
+        print(json.dumps(kare_raporu(args.video, anlar, hedef, video), ensure_ascii=False))
+        return 0
     if video:
         cikanlar = youtube_kareleri(video, anlar, hedef, args.cevre)
     else:
@@ -1820,7 +1956,10 @@ def ayristirici():
     kr.add_argument("--is", dest="is_klasoru", help="karelerin yazılacağı klasör")
     kr.add_argument("--cevre", type=float, default=0.0, help="her anın bu kadar saniye öncesi ve sonrası da")
     kr.add_argument("--json", action="store_true")
+    kr.add_argument("--rapor", action="store_true", help=argparse.SUPPRESS)
     kr.add_argument("--sahneler", action="store_true")
+    kr.add_argument("--baslangic", help="sahne taramasının başlangıcı (1:23 veya saniye)")
+    kr.add_argument("--sure", help="sahne taramasının uzunluğu (0:25 veya saniye)")
     kr.add_argument("--sahne-esigi", type=float, default=0.32)
     sn = alt.add_parser("sinav", help="cevabı bilinen sentetik malzemeyle bu makinede ölç")
     sn.add_argument("--hizli", action="store_true", help="2 çağrılık kısa sınav")

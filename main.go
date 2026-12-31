@@ -342,6 +342,7 @@ const helpText = `
 
   neon                        Her terminalde bağımsız bir CLI oturumu aç
   neon bekle PROJE KİMLİK...  İşler bitince kısa JSON döndür (kod 0 tümü, 3 bir kısmı, 1 hiçbiri başarılı)
+  neon bekle PROJE --biri KİMLİK...  İlk biten işte dön
   neon gece --bitis 09:00 [--butce 24] [--kuru] [--surdur | "Görev"]
   neon gece rapor             Son gece çalışmasının şifreli proje raporu
   neon don [--ac|--gorevler]   Bekleyen konuşmaları veya yarım işleri seçerek sürdür
@@ -368,6 +369,8 @@ const helpText = `
   neon ozet [--ara HEDEF]     Oturum için kısa proje özeti
   neon proje                  İzin, hafıza, otomasyon, ajan, model, kontrol, görsel ve devam ayarları
   neon proje butce 0–200      Auto için görev başına çağrı sınırı. 0 sınırsızdır
+  neon proje mcp klasor ekle  Proje dışındaki bir klasörü MCP girdilerine aç (sil, liste)
+  neon proje arac ekle        Test aracının klasörünü ekle (sil, liste)
   neon model [--neden] "Görev" Kurulu modellerden öneri al
   neon tahmin                 Son ölçümlerden tahmini kalan süreyi gör
   neon denetle                Yerel değişiklikleri bağımsız ajana incelet

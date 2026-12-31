@@ -85,7 +85,9 @@ func (a *App) waitWindow(model string, p *Pool) (until time.Time, estimated bool
 // Re-evaluate wall time and local deadlines after sleep/hibernate. Reading
 // the hub once a minute does not poll the provider or spend model quota.
 func (a *App) waitForReset(o Options, until time.Time, estimated bool, p *Pool) error {
+	defer a.noteQuotaWait(0)
 	for {
+		a.noteQuotaWait(until.UnixMilli())
 		if a.job.WaitUntil != until.UnixMilli() || a.job.WaitEstimated != estimated {
 			a.job.Slot = 0
 			a.setProgress("waiting", o.Model, until.UnixMilli(), estimated)

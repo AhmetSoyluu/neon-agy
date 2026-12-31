@@ -73,6 +73,11 @@ func TestXMLReaderFindsStoredValues(t *testing.T) {
 		`<data name="DbPassword"><value>mavi kedi 99</value></data>`,
 		`<PasswordBox local:Helper.BoundPassword="{kedicik99}" />`,
 		`<LoginForm OnePassword="kedicik99" />`,
+		`<Password>${DB_PASS-kedicik99}</Password>`,
+		`<Password>@Kedi.cik99</Password>`,
+		`<Password>__Kedicik99__</Password>`,
+		`<data name="DbPassword"><value>Kediseverim?</value></data>`,
+		`<add name="Db" connectionString="Server=db; Uid=root; Pwd=kedicik99;" />`,
 		`<Aws AwsSecretKey="/kedi99abcDEF+gh12" />`,
 	} {
 		if credentialRule(text) == "" {
@@ -143,6 +148,8 @@ func TestXMLReaderLeavesOrdinaryTextAlone(t *testing.T) {
 		`<data name="AccessToken"><value>Erişim Jetonu</value></data><data name="ApiKey"><value>Clé API</value></data>`,
 		`<Token>{user!.token}</Token><input type="hidden" name="token" value={token!} />`,
 		`<TabsTrigger key="token" value="token">Token</TabsTrigger><Select.Option key="api_key" value="api_key" />`,
+		`<Password>${db-pass}</Password><Password>__DB_PASSWORD__</Password>`,
+		`<local:Row Name="Token" Value="@Model.Token" /><item name="iconToken">?attr/colorPrimary</item>`,
 		`<a accesskey="h" href="index.html"><img src="home.png"></a>`,
 		`<Field name="password" value={render(<b/>)} />`,
 		`<machineKey validationKey="AutoGenerate,IsolateApps" decryptionKey="AutoGenerate" />`,

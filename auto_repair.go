@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -61,6 +62,10 @@ func (a *App) repair(dir string, t *taskItem, kind, issue string, history []stri
 			item.Repairs = append(item.Repairs, kind)
 			if len(item.Repairs) > maxRepairLimit {
 				item.Repairs = item.Repairs[len(item.Repairs)-maxRepairLimit:]
+			}
+			if d := item.Delegate; d != nil && slices.Contains([]string{"passed", "checked", "failed_before"}, d.TestState) {
+				// That was true for the files as they were before this edit.
+				d.TestState, d.TestNote, d.TestCount, d.FailedBefore, d.FailedBeforeMore = "", "", 0, nil, 0
 			}
 		}); e != nil {
 			return "", e

@@ -48,12 +48,13 @@ func (a *App) reviewRequest(r toolArgs) (_ []byte, skips map[string]skipGroup, _
 		if !r.AllowUpload || r.BeforeDir != "" || r.AfterDir != "" || r.Base != "" || len(r.Paths) > 0 {
 			return nil, nil, errors.New("tek yama dosyası ve allow_upload gerekli")
 		}
-		p, e := projectMediaPath(a.project, r.PatchFile)
+		roots := a.inputRoots()
+		p, _, e := localInput(roots, r.PatchFile)
 		if e != nil {
 			return nil, nil, e
 		}
-		rel, _ := filepath.Rel(a.project, p)
-		if protectedName(rel) {
+		// The approved folder itself may be hidden. Judge what lies below it.
+		if _, _, below := rootOf(roots, p); protectedName(below) {
 			return nil, nil, errors.New("korumalı yama")
 		}
 		diff, e = readDocument(p)
@@ -76,6 +77,8 @@ func (a *App) reviewRequest(r toolArgs) (_ []byte, skips map[string]skipGroup, _
 				return nil, nil, errors.New("yama yolu veya türü reddedildi")
 			}
 		}
+		skips = map[string]skipGroup{}
+		diff = readableParts(a.project, diff, skips)
 	case r.BeforeDir != "" || r.AfterDir != "":
 		if !r.AllowUpload || r.Base != "" || r.BeforeDir == "" || r.AfterDir == "" {
 			return nil, nil, errors.New("iki proje klasörü ve allow_upload gerekli")
@@ -98,18 +101,21 @@ func (a *App) reviewRequest(r toolArgs) (_ []byte, skips map[string]skipGroup, _
 		if e != nil {
 			return nil, nil, errors.New("Git tabanı bulunamadı")
 		}
-		baseArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames"}
+		// Fixed names and prefixes, also when the user's Git settings differ.
+		baseArgs := []string{"-c", "core.quotepath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--no-renames"}
 		files, e := gitOutput(a.project, "", nil, 2<<20, append(baseArgs, "--name-only", "-z", base, "--")...)
 		if e != nil {
 			return nil, nil, e
 		}
 		var names []string
+		skips = map[string]skipGroup{}
 		for _, p := range strings.Split(string(files), "\x00") {
 			if p == "" || !set.matches(p) {
 				continue
 			}
 			if !filepath.IsLocal(p) || protectedName(p) {
-				return nil, nil, errors.New("korumalı dosyayı kapsamdan çıkarın")
+				noteSkip(skips, "protected", p)
+				continue
 			}
 			target := filepath.Join(a.project, p)
 			if _, e := os.Lstat(target); !errors.Is(e, os.ErrNotExist) && !unredirected(target) {
@@ -117,21 +123,29 @@ func (a *App) reviewRequest(r toolArgs) (_ []byte, skips map[string]skipGroup, _
 			}
 			names = append(names, p)
 		}
-		if len(names) == 0 {
-			return nil, nil, nil
-		}
 		if len(strings.Join(names, " ")) > 18000 {
 			return nil, nil, errors.New("paths ile kapsamı daraltın")
 		}
-		args := append([]string{"--literal-pathspecs"}, baseArgs...)
-		args = append(args, base, "--")
-		args = append(args, names...)
-		diff, e = gitOutput(a.project, "", nil, 144001, args...)
+		if len(names) > 0 {
+			args := append([]string{"--literal-pathspecs"}, baseArgs...)
+			args = append(args, base, "--")
+			args = append(args, names...)
+			diff, e = gitOutput(a.project, "", nil, maxReviewDiff+1, args...)
+			if e != nil {
+				return nil, nil, fmt.Errorf("fark okunamadı veya %d KB sınırını aşıyor. paths ile bölerek inceletin: %w", maxReviewDiff/1000, e)
+			}
+			diff = readableParts(a.project, diff, skips)
+		}
+		added, e := a.newFilePatches(set, maxReviewDiff-len(diff), skips)
 		if e != nil {
 			return nil, nil, e
 		}
+		diff = append(diff, added...)
+		if len(diff) == 0 && len(skips) == 0 {
+			return nil, nil, errNoChanges
+		}
 	}
-	if len(diff) > 144000 || !utf8.Valid(diff) || bytes.Contains(diff, []byte("GIT binary patch")) || bytes.Contains(diff, []byte("Binary files ")) || bytes.IndexByte(diff, 0) >= 0 {
+	if len(diff) > maxReviewDiff || !utf8.Valid(diff) || bytes.Contains(diff, []byte("\nGIT binary patch")) || bytes.Contains(diff, []byte("\nBinary files ")) || bytes.IndexByte(diff, 0) >= 0 {
 		return nil, nil, errors.New("inceleme için en fazla 144 KB metin yaması gerekli")
 	}
 	if e = checkMCPContent("inceleme", string(diff)); e != nil {
@@ -140,12 +154,26 @@ func (a *App) reviewRequest(r toolArgs) (_ []byte, skips map[string]skipGroup, _
 	return diff, skips, nil
 }
 
+// Files of other kinds are compared by content only, up to this size in all.
+const maxFolderHash = 1 << 30
+
+// nested reports whether one of two folders holds the other.
+func nested(x, y string) bool {
+	down, e := filepath.Rel(x, y)
+	up, e2 := filepath.Rel(y, x)
+	return e != nil || e2 != nil || filepath.IsLocal(down) || filepath.IsLocal(up)
+}
+
 // Compare locally. Anything that cannot be read counts as different.
 func sameFile(x, y string) bool {
 	var sums [2][sha256.Size]byte
+	var size [2]int64
 	for i, p := range []string{x, y} {
 		st, err := os.Lstat(p)
 		if err != nil || !st.Mode().IsRegular() || !unredirected(p) {
+			return false
+		}
+		if size[i] = st.Size(); i == 1 && size[0] != size[1] {
 			return false
 		}
 		f, err := os.Open(p)
@@ -170,8 +198,13 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 	}
 	defer os.RemoveAll(dir)
 	total, count := 0, 0
-	unsafe := map[string]bool{}
+	unsafe, left, folders := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var roots []string
+	// Keep the folder names, so that a finding names a file of the project.
+	sides := []string{"before", "after"}
+	if !nested(before, after) {
+		sides = []string{filepath.Clean(before), filepath.Clean(after)}
+	}
 	for i, rel := range []string{before, after} {
 		if !filepath.IsLocal(rel) || protectedName(rel) || strings.Contains(rel, ":") {
 			return nil, nil, errors.New("proje içi alt klasör gerekli")
@@ -182,8 +215,8 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 			return nil, nil, errors.New("geçersiz klasör")
 		}
 		roots = append(roots, root)
-		dst := filepath.Join(dir, []string{"before", "after"}[i])
-		if e = os.Mkdir(dst, 0700); e != nil {
+		dst := filepath.Join(dir, sides[i])
+		if e = os.MkdirAll(dst, 0700); e != nil {
 			return nil, nil, e
 		}
 		e = filepath.WalkDir(root, func(p string, f fs.DirEntry, err error) error {
@@ -195,12 +228,23 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 				return errors.New("korumalı yol")
 			}
 			if f.IsDir() {
-				if protectedName(name) || !mapAllowed(filepath.ToSlash(name)+"/f.txt") || !unredirected(p) {
+				// A name such as TokenService protects source code as well.
+				// Look inside, so that a change there is at least counted.
+				open := mapAllowed(filepath.ToSlash(name) + "/f.txt")
+				if protectedName(name) {
+					open = !strings.HasPrefix(f.Name(), ".")
+				}
+				if !open || !unredirected(p) {
+					folders[filepath.ToSlash(name)+"/"] = true
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if !set.matches(name) || !mapAllowed(filepath.ToSlash(name)) || protectedName(name) {
+			if !set.matches(name) {
+				return nil
+			}
+			if !mapAllowed(filepath.ToSlash(name)) || protectedName(name) {
+				left[filepath.ToSlash(name)] = true
 				return nil
 			}
 			var data []byte
@@ -229,30 +273,44 @@ func (a *App) compareFolders(before, after string, set pathSet) ([]byte, map[str
 	}
 	// Leave an unsafe file out on both sides, or it would look added or
 	// deleted. Report only those that differ: they were not reviewed.
-	var skips map[string]skipGroup
-	if len(unsafe) > 0 {
-		var g skipGroup
-		for _, name := range slices.Sorted(maps.Keys(unsafe)) {
-			for _, side := range []string{"before", "after"} {
-				if e = os.Remove(filepath.Join(dir, side, filepath.FromSlash(name))); e != nil && !errors.Is(e, os.ErrNotExist) {
-					return nil, nil, e
-				}
-			}
-			if sameFile(filepath.Join(roots[0], name), filepath.Join(roots[1], name)) {
-				continue
-			}
-			g.Count++
-			if len(g.Files) < 10 && publicName(name) {
-				g.Files = append(g.Files, name)
+	skips := map[string]skipGroup{}
+	for _, name := range slices.Sorted(maps.Keys(unsafe)) {
+		for _, side := range sides {
+			if e = os.Remove(filepath.Join(dir, side, filepath.FromSlash(name))); e != nil && !errors.Is(e, os.ErrNotExist) {
+				return nil, nil, e
 			}
 		}
-		if g.Count > 0 {
-			skips = map[string]skipGroup{"unsafe_content": g}
+		if !sameFile(filepath.Join(roots[0], name), filepath.Join(roots[1], name)) {
+			noteSkip(skips, "unsafe_content", name)
 		}
+	}
+	room := int64(maxFolderHash)
+	for _, name := range slices.Sorted(maps.Keys(left)) {
+		x, y := filepath.Join(roots[0], name), filepath.Join(roots[1], name)
+		if st, e := os.Lstat(x); e == nil {
+			room -= st.Size()
+		}
+		switch {
+		case room < 0:
+			noteSkip(skips, "not_compared", name)
+		case sameFile(x, y):
+		case protectedName(name):
+			noteSkip(skips, "protected", name)
+		case binaryFile(x) || binaryFile(y):
+			noteSkip(skips, "binary", name)
+		default:
+			noteSkip(skips, "unsupported", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(folders)) {
+		if protectedName(name) {
+			name = "" // counted, not named
+		}
+		noteSkip(skips, "folder_not_compared", name)
 	}
 	ctx, cancel := context.WithTimeout(lifetime, 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=NUL", "diff", "--no-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--", "before", "after")
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=NUL", "-c", "core.quotepath=false", "-c", "core.longpaths=true", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-renames", "--no-ext-diff", "--no-textconv", "--", filepath.ToSlash(sides[0]), filepath.ToSlash(sides[1]))
 	cmd.Dir = dir
 	hideConsole(cmd)
 	out := gitBuffer{limit: 144000}

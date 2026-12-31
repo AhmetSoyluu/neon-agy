@@ -47,7 +47,7 @@ class ClaudeMcp(unittest.TestCase):
     def rpc(self, *requests):
         requests = [dict(msg, id=i) if "id" in msg else msg for i, msg in enumerate(requests)]
         payload = "".join(json.dumps(msg) + "\n" for msg in requests)
-        replies = list(map(json.loads, self.cli("mcp", data=payload).splitlines()))
+        replies = [r for r in map(json.loads, self.cli("mcp", data=payload).splitlines()) if "id" in r]
         replies.sort(key=lambda reply: reply["id"])
         self.assertEqual([r["id"] for r in replies], [r["id"] for r in requests if "id" in r])
         self.assertTrue(all(r["jsonrpc"] == "2.0" for r in replies))
@@ -66,6 +66,9 @@ class ClaudeMcp(unittest.TestCase):
         self.assertEqual(init["serverInfo"]["name"], "neon")
         self.assertIn(init["serverInfo"]["version"], self.cli("--version"))
         self.assertEqual(ping, {})
+        self.assertTrue(init["capabilities"]["tools"]["listChanged"])
+        self.assertLess(len(init["instructions"]), 1900)
+        self.assertIn("neon_explore", init["instructions"])
         regs = {tool["name"]: tool for tool in tools["tools"]}
         self.assertEqual(len(regs), len(tools["tools"]))
         for name in ("neon_capabilities", "neon_delegate", "neon_revise", "neon_consult",
@@ -80,6 +83,44 @@ class ClaudeMcp(unittest.TestCase):
         self.assertNotIn("agents", regs["neon_media"]["inputSchema"]["properties"])
         self.assertIn("source", regs["neon_media"]["inputSchema"]["required"])
         self.assertIn("id", regs["neon_revise"]["inputSchema"]["required"])
+
+    def test_wrong_arguments_name_the_field(self):
+        self.cli("proje", "mcp", "ac")
+        wrong = [("neon_wait", dict(id="a", seconds="soon"), "seconds: tam sayı gerekli"),
+                 ("neon_delegate", dict(task="x", request_id="typo-0001", allowed_path=["src"]), "allowed_paths olabilir"),
+                 ("neon_consult", dict(task="x", request_id="typo-0001", paths=["src"]), "neon_explore"),
+                 ("neon_statu", {}, "neon_status")]
+        for reply, (_, _, text) in zip(self.rpc(*(self.call(name, **args) for name, args, _ in wrong)), wrong):
+            self.assertTrue(reply["isError"], reply)
+            self.assertIn(text, reply["content"][0]["text"])
+        line = json.dumps(self.call("neon_status")) + "\n"
+        self.assertEqual(json.loads(self.cli("mcp", data="{broken\n"))["error"]["code"], -32700)
+        self.assertEqual(json.loads(self.cli("mcp", data=line))["id"], "neon_status")
+
+    def test_background_wait_command(self):
+        self.start_offline()
+        args = dict(task="draft01", request_id="waiting-01", max_calls=1)
+        job = self.invoke("neon_consult", **args)
+        self.assertFalse(any(v in (None, "", [], {}) for v in job.values()), job)
+        if not job["done"]:
+            self.assertNotIn("request_id", job)
+            # Git Bash, not the WSL program of the same name.
+            bash = next((p for p in (Path(shutil.which("git")).parents[1] / "bin" / "bash.exe",
+                                     Path(shutil.which("git")).parents[2] / "bin" / "bash.exe") if p.is_file()), None)
+            shells = [["powershell", "-NoProfile", "-Command", "& " + job["wait_command"]]]
+            if bash:
+                shells.append([str(bash), "-c", job["wait_command"]])
+            for shell in shells:
+                run = subprocess.run(shell, cwd=self.temp.name, env=self.env, capture_output=True,
+                                     encoding="utf-8", timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout)["succeeded"], [job["id"]])
+        first = self.finish(job)
+        self.assertEqual(first["report"], "test response")
+        slow = self.invoke("neon_consult", task="delay01", request_id="waiting-02", max_calls=1)
+        row = json.loads(self.cli("bekle", str(self.project), "--biri", slow["id"], job["id"]))
+        self.assertEqual((row["done"], row["until"], row["succeeded"]), (True, "any", [job["id"]]))
+        self.finish(self.invoke("neon_cancel", id=slow["id"]))
 
     def test_enabled_projects(self):
         request = dict(jsonrpc="2.0",id=1,method="tools/call",params=dict(name="neon_projects",arguments={}))
@@ -180,10 +221,11 @@ class ClaudeMcp(unittest.TestCase):
         return json.loads(reply["content"][0]["text"])
 
     def finish(self, task):
-        for _ in range(40):
+        # A start reply is short, so the full result always comes from neon_wait.
+        for _ in range(41):
+            task = self.invoke("neon_wait", id=task["id"], seconds=2)
             if task["done"]:
                 return task
-            task = self.invoke("neon_wait", id=task["id"], seconds=2)
         self.fail(f'No terminal result for {task["id"]}')
 
     def test_worker_failure_reconnect_and_revision(self):
@@ -276,13 +318,16 @@ class ClaudeMcp(unittest.TestCase):
         done=self.finish(self.invoke("neon_consult",request_id="schema-01",max_calls=2,**args))
         self.assertTrue(done["success"],done)
         self.assertTrue(done["schema_valid"])
-        self.assertEqual(json.loads(done["report"]),{"answer":"passed"})
+        self.assertEqual(done["report"],{"answer":"passed"})
         self.assertEqual((done["model_calls"],done["model"]),(2,"gemini-4-neon-low"))
         limited=self.finish(self.invoke("neon_consult",request_id="schema-02",max_calls=1,**args))
         self.assertFalse(limited["success"])
         self.assertEqual(limited["model_calls"],1)
-        self.assertNotIn("report",limited)
-        self.assertTrue(self.rpc(self.call("neon_consult",request_id="error-01",task="bad",output_schema={"$ref":"file:x"}))[0]["isError"])
+        self.assertIs(limited["schema_valid"],False)
+        self.assertEqual(limited["report"],{"answer":4})
+        refused=self.rpc(self.call("neon_consult",request_id="error-01",task="bad",output_schema={"type":"object","properties":{"a":{"type":"string","$ref":"file:x"}}}))[0]
+        self.assertTrue(refused["isError"])
+        self.assertIn("$.properties.a.$ref",refused["content"][0]["text"])
         follow=self.finish(self.invoke("neon_revise",request_id="schema-03",id=done["id"],task="draft01",effort="deep"))
         self.assertTrue(follow["success"],follow)
         self.assertEqual(follow["model"],"gemini-pro-orchestrator-neon")
@@ -319,7 +364,7 @@ class ClaudeMcp(unittest.TestCase):
             self.assertEqual(job["evidence"][0]["page"],2)
             check=self.finish(self.invoke("neon_explore",request_id="pages-x-"+ext,paths=[name],question="page-probe",allow_upload=True))
             self.assertTrue(check["success"],check)
-            self.assertEqual(json.loads(check["report"])["evidence"][0]["page"],2)
+            self.assertEqual(check["report"]["evidence"][0]["page"],2)
             make(name,"token=abc000")
             self.assertTrue(self.rpc(self.call("neon_consult",request_id="bad-"+ext,**args))[0]["isError"])
 
@@ -332,7 +377,10 @@ class ClaudeMcp(unittest.TestCase):
         f.write_text("staged")
         self.git("add","base.txt")
         f.write_text("latest")
-        (self.project/"private.txt").write_text("untracked")
+        # New files belong to the working state. Ignored ones stay at home.
+        (self.project/"fresh.txt").write_text("untracked")
+        (self.project/"private.txt").write_text("ignored")
+        (self.project/".git"/"info"/"exclude").write_text("private.txt\n")
         def snapshot():
             return (self.git("show-ref"),self.git("ls-files","-s"),self.git("diff"),self.git("diff","--cached"),
                     (self.project/".git"/"index").read_bytes(),f.read_bytes())
@@ -341,6 +389,7 @@ class ClaudeMcp(unittest.TestCase):
         job=self.finish(self.invoke("neon_delegate",request_id="include-001",allowed_paths=["*.txt"],**args))
         self.assertTrue(job["success"],job)
         self.assertFalse(job["branch"])
+        self.assertEqual(job["untracked_copied"],1)
         self.assertEqual(snapshot(),before)
         stats=self.invoke("neon_task_diff",id=job["id"],stat_only=True)
         self.assertNotIn("patch",stats)
@@ -369,7 +418,7 @@ class ClaudeMcp(unittest.TestCase):
         res=self.invoke("neon_wait",ids=ids,until="all",seconds=15,compact=True)
         self.assertTrue(res["done"],res)
         self.assertTrue(all(x["success"] for x in res["results"]),res)
-        self.assertTrue(json.loads(res["results"][0]["report"])["approved"])
+        self.assertTrue(res["results"][0]["report"]["approved"])
         self.assertTrue(self.invoke("neon_wait",ids=ids,until="any")["done"])
         saved=self.invoke("neon_read_report",id=ids[1],save=True)
         self.assertEqual(Path(saved["path"]).read_text(),"test response")
@@ -422,7 +471,8 @@ class ClaudeMcp(unittest.TestCase):
             self.assertTrue(self.rpc(self.call("neon_consult",**dict(args,files=[name])))[0]["isError"])
         result=self.finish(self.invoke("neon_consult", **args))
         self.assertTrue(result["success"],result)
-        self.assertEqual(result["files_read"],args["files"])
+        self.assertEqual(result["files_read"],["normal.txt"])
+        self.assertEqual(result["partially_read"],[dict(file="long.md",lines=1,missing=[[1,1]])])
         self.assertEqual(result["truncated_files"],["long.md"])
         self.assertEqual(result["model_calls"],1)
         self.assertEqual(result["report"],"document review")
@@ -493,33 +543,128 @@ class ClaudeMcp(unittest.TestCase):
         job = self.finish(self.invoke("neon_media", **args))
         self.assertTrue(job["success"], job)
         self.assertEqual(job["model_calls"], 1)
-        verdict = json.loads(job["report"])
+        verdict = job["report"]
         self.assertEqual([row["score"] for row in verdict["images"]], [8.5, 6])
         self.assertTrue(all(row["read"] for row in verdict["images"]))
         self.assertEqual(job["id"], self.invoke("neon_media", **args)["id"])
         compared = self.finish(self.invoke("neon_image", question="compare", files=["left.png","right.png"],
                                          request_id="native-image", allow_upload=True, max_calls=1))
         self.assertTrue(compared["success"], compared)
-        self.assertEqual([r["evidence"] for r in json.loads(compared["report"])["images"]], ["red", "blue"])
+        self.assertEqual([r["evidence"] for r in compared["report"]["images"]], ["red", "blue"])
         rubric=dict(files=["left.png","right.png"], allow_upload=True, max_calls=1, criteria=["face","eyes"], pass_score=9.25, score_max=10, reference_index=1)
         blind=self.finish(self.invoke("neon_image",question="grade",request_id="blind-1",**rubric))
         self.assertTrue(blind["success"], blind)
-        res=json.loads(blind["report"])
+        res=blind["report"]
         self.assertFalse(res["passed"])
         self.assertFalse(res["images"][0]["passed"])
         self.assertEqual(res["images"][1]["criteria"][1]["status"],"not_visible")
         self.assertNotIn("score",res["images"][1]["criteria"][1])
         follow=self.finish(self.invoke("neon_revise",task="check again",request_id="blind-2",id=blind["id"],allow_upload=True,max_calls=1))
         self.assertTrue(follow["success"],follow)
-        self.assertFalse(json.loads(follow["report"])["passed"])
+        self.assertNotIn("passed",follow["report"])  # a plain question gives no new verdict
+        self.assertNotIn("passed",follow)
         missing=self.finish(self.invoke("neon_image",question="missing-row",request_id="blind-3",**rubric))
         self.assertFalse(missing["success"],missing)
+        self.assertEqual((missing["result_state"],missing["passed"]),("partial",False))
+        self.assertEqual(missing["images"][0]["scores"],{"face":10})
+        self.assertIn("eyes",missing["images"][0]["missing"][0])
         args["additional_sources"], args["source"] = ["left.png"], "right.png"
         self.assertTrue(self.rpc(self.call("neon_media", **args))[0]["isError"])
         partial = self.finish(self.invoke("neon_media", **dict(args, task="partial-test", request_id="stills-02")))
         self.assertFalse(partial["success"], partial)
-        self.assertFalse(partial.get("report"))
         self.assertEqual(partial["model_calls"], 1)
+        self.assertEqual([(r["file"],r.get("score"),r.get("status")) for r in partial["images"]],
+                         [("right.png",8.5,None),("left.png",None,"invalid")])
+
+    def paint(self, path, rgb):
+        def block(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + block(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
+                         block(b"IDAT", zlib.compress(b"\x00" + rgb)) + block(b"IEND", b""))
+
+    def test_image_set_from_approved_folder_and_fix(self):
+        self.start_offline()
+        self.cli("proje", "mcp", "ac")
+        shots = Path(self.temp.name) / ".scratch"
+        shots.mkdir()
+        files = [shots / f"shot-{n:02}.png" for n in range(1, 13)]
+        for n, path in enumerate(files, 1):
+            self.paint(path, b"\xff\0\0" if n in (3, 11) else bytes((0, 200, n)))
+        args = dict(question="scripted-set Compare shot-03.png with the others", files=list(map(str, files)), criteria=["eyes"],
+                    pass_score=7.5, score_max=10, reference_index=1, allow_upload=True, request_id="set-01")
+        outside = self.rpc(self.call("neon_image", **args))[0]
+        self.assertTrue(outside["isError"])
+        self.assertIn("klasor ekle", outside["content"][0]["text"])
+        self.cli("proje", "mcp", "klasor", "ekle", str(shots))
+        job = self.finish(self.invoke("neon_image", **args))
+        self.assertTrue(job["success"], job)
+        self.assertEqual((job["passed"], job["groups"], job["groups_done"], job["model_calls"]), (False, 2, 2, 2))
+        self.assertEqual([r["index"] for r in job["images"] if not r["passed"]], [3, 11])
+        self.assertEqual(job["images"][10]["file"], ".scratch/shot-11.png")
+        self.assertNotIn("shot-", json.dumps(job["report"]))
+        brief = subprocess.run([str(CLI), "bekle", str(self.project), job["id"]], env=self.env, cwd=self.project,
+                               capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
+        self.assertFalse(json.loads(brief.stdout)["results"][0]["passed"])
+        detail = self.invoke("neon_task_detail", id=job["id"])
+        self.assertEqual((detail["question"], len(detail["inputs"]["files"])), (args["question"], 12))
+        plain = self.finish(self.invoke("neon_revise", id=job["id"], task="Which one is warm?", request_id="set-02", allow_upload=True))
+        self.assertTrue(plain["success"], plain)
+        self.assertNotIn("passed", plain)
+        for n in (3, 11):
+            self.paint(files[n - 1], b"\0\xf0\0")
+        stale = self.rpc(self.call("neon_revise", id=job["id"], task="again", request_id="set-03", allow_upload=True))[0]
+        self.assertTrue(stale["isError"])
+        self.assertIn("shot-03.png", stale["content"][0]["text"])
+        fixed = self.finish(self.invoke("neon_revise", id=job["id"], task="Fixed both", request_id="set-04", allow_upload=True,
+                                        files=[str(files[2]), str(files[10])]))
+        self.assertTrue(fixed["success"], fixed)
+        self.assertEqual((fixed["passed"], fixed["pass_score"], fixed["model_calls"]), (True, 7.5, 1))
+        self.assertEqual([(d["file"], d["criteria"][0]["change"]) for d in fixed["delta"][:2]],
+                         [(".scratch/shot-03.png", 3), (".scratch/shot-11.png", 3)])
+
+    def test_silent_video_is_judged_by_its_picture(self):
+        exe = self.local_ffmpeg()
+        self.start_offline()
+        (Path(self.temp.name) / "missing-read").touch()
+        for name, length in (("quiet", 5), ("other", 4)):
+            subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=10:d={length}", name + ".mp4"],
+                           env=self.env, cwd=self.project, check=True, timeout=25)
+        subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=4", "-f", "lavfi", "-i",
+                        "sine=duration=4", "loud.mp4"], env=self.env, cwd=self.project, check=True, timeout=25)
+        args = dict(task="offline", allow_upload=True, max_calls=2)
+        job = self.finish(self.invoke("neon_media", request_id="quiet-01", source="quiet.mp4", kind="video", **args))
+        self.assertTrue(job["success"], job)
+        proof = job["report"]["dilimler"][0]["kanit"]
+        self.assertEqual((proof["ses"], proof["goruntu"], proof["kaynak_sessiz"]), (False, True, True))
+        self.assertLessEqual(abs(proof["sure_ms"] - 5000), 300)
+        self.assertIs(job["audio"], False)
+        self.assertEqual((job["sampling"]["height"], job["sampling"]["model_fps"]), (360, 1))
+        self.assertIn("smoothness", job["not_reliable"])
+        strict = self.finish(self.invoke("neon_media", request_id="quiet-02", source="quiet.mp4", kind="audio", **args))
+        self.assertFalse(strict["success"], strict)
+        self.assertEqual(strict["model_calls"], 0)
+        self.assertIn("ses izi yok", strict["error"])
+        pair = self.finish(self.invoke("neon_media", request_id="quiet-03", source="loud.mp4", additional_sources=["quiet.mp4"], kind="video", **args))
+        self.assertTrue(pair["success"], pair)
+        self.assertEqual((pair["audio"], pair["silent_sources"], pair["model_calls"]), (True, [2], 1))
+        # The helper reads the same approved folders as the program, alone and side by side.
+        folder = Path(self.temp.name) / ".kayit"
+        folder.mkdir()
+        shutil.copy(self.project / "loud.mp4", folder / "take.mp4")
+        far = dict(args, source=str(folder / "take.mp4"))
+        self.assertTrue(self.rpc(self.call("neon_media", request_id="quiet-05", kind="audio", **far))[0]["isError"])
+        self.cli("proje", "mcp", "ac")
+        self.cli("proje", "mcp", "klasor", "ekle", str(folder))
+        heard = self.finish(self.invoke("neon_media", request_id="quiet-05", kind="audio", **far))
+        self.assertTrue(heard["success"], heard)
+        both = self.finish(self.invoke("neon_media", request_id="quiet-06", kind="video", additional_sources=["loud.mp4"], **far))
+        self.assertTrue(both["success"], both)
+        # Longer than one turn, so the slice loop with its checkpoint is used too.
+        subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "color=s=128x72:r=1:d=275", "-c:v", "libx264", "long.mp4"],
+                       env=self.env, cwd=self.project, check=True, timeout=35)
+        long = self.finish(self.invoke("neon_media", request_id="quiet-04", source="long.mp4", kind="video", **args))
+        self.assertTrue(long["success"], long)
+        self.assertEqual([d["kanit"]["kaynak_sessiz"] for d in long["report"]["dilimler"]], [True, True])
 
     def local_ffmpeg(self):
         private = Path(os.environ.get("LOCALAPPDATA", "")) / "NeonAgy" / "tools" / "ffmpeg" / "bin"
@@ -568,7 +713,7 @@ class ClaudeMcp(unittest.TestCase):
         self.assertTrue(job["success"],job.get("error"))
         self.assertEqual(job.get("answer_status"),"found")
         self.assertEqual(job["model_calls"],2)
-        ev=json.loads(job["report"])["evidence"][0]
+        ev=job["report"]["evidence"][0]
         self.assertEqual((ev["file"],ev["line_start"],ev["verified"]),("kabul/proje/mod05/dosya_137.py",26,True))
         self.assertEqual(job["files_read_count"],len(job["files_read"]))
         self.assertEqual(job["files_total"],242)
@@ -587,7 +732,7 @@ class ClaudeMcp(unittest.TestCase):
         self.assertTrue(job["success"],job.get("error"))
         self.assertEqual(job["model_calls"],3)
         self.assertEqual(job["search_rounds"],2)
-        report=json.loads(job["report"])
+        report=job["report"]
         proofs=[(Path(ev["file"]).name,ev["line_start"]) for ev in report["evidence"] if ev["verified"]]
         self.assertEqual(proofs,[("dosya_137.py",26),("dosya_203.py",1)])
         self.assertIn("dosya_137.py",report["answer"])
@@ -596,7 +741,33 @@ class ClaudeMcp(unittest.TestCase):
         short=self.finish(self.invoke("neon_explore",request_id="two-facts-2",**dict(args,max_calls=2)))
         self.assertEqual(short["model_calls"],2)
         self.assertEqual(short["answer_status"],"partial")
-        self.assertTrue(json.loads(short["report"])["evidence"][0]["verified"])
+        self.assertTrue(short["report"]["evidence"][0]["verified"])
+
+    def test_explore_read_all(self):
+        args=dict(self.make_explore_tree(),question="blank-probe",read_all=True)
+        job=self.finish(self.invoke("neon_explore",request_id="read-all-1",**args))
+        self.assertTrue(job["success"],job.get("error"))
+        self.assertEqual((job["model_calls"],job["windows_read"],job["windows_total"]),(1,240,240))
+        self.assertEqual(job["files_read_count"],240)
+        self.assertEqual(job["refused_files"],[dict(file="kabul/proje/mod05/unsafe.py",rule="credential_assignment",lines=[1])])
+        self.assertEqual(job["answer_status"],"partial")  # one file was refused
+        long="".join(f"satir {i} {'x'*200}\n" for i in range(12000))
+        (self.project/"uzun.log").write_text(long)
+        args["paths"]=["uzun.log"]
+        job=self.finish(self.invoke("neon_explore",request_id="read-all-2",**args))
+        self.assertTrue(job["success"],job.get("error"))
+        self.assertEqual((job["model_calls"],job["calls_by_role"]["explore_merge"]),(3,1))
+        self.assertEqual(job["report"]["answer"],"merged")
+        self.assertLess(job["windows_read"],job["windows_total"])
+        self.assertEqual(job["files_read"],[])
+        self.assertEqual(job["partially_read"][0]["file"],"uzun.log")
+        self.assertEqual(job["partially_read"][0]["missing"][-1][1],12000)
+        saved=self.invoke("neon_read_report",id=job["id"],save=True)
+        export=json.loads(Path(saved["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(export["partially_read"],job["partially_read"])
+        follow=self.finish(self.invoke("neon_revise",id=job["id"],task="blank-probe",request_id="read-all-3",allow_upload=True,max_calls=1))
+        self.assertTrue(follow["success"],follow.get("error"))
+        self.assertEqual(follow["answer_status"],"partial")
 
     def test_explore_skips_and_save(self):
         args=self.make_explore_tree()
@@ -640,7 +811,7 @@ class ClaudeMcp(unittest.TestCase):
         job=self.finish(self.invoke("neon_explore",allow_upload=True,**args))
         self.assertTrue(job["success"], job)
         self.assertIn("danger.go",job["skipped_files"])
-        ev=json.loads(job["report"])["evidence"][0]
+        ev=job["report"]["evidence"][0]
         self.assertEqual((ev["verified"],ev["file"],ev["line_start"]),(True,"zz.go",2))
         follow=dict(id=job["id"],task="Explain it",request_id="follow-1")
         self.assertTrue(self.rpc(self.call("neon_revise",**follow))[0]["isError"])
@@ -664,7 +835,7 @@ class ClaudeMcp(unittest.TestCase):
             job=self.finish(self.invoke("neon_media",request_id=f"slice-0{a}",source=f"{a}.wav",additional_sources=[f"{b}.wav"],**req))
             self.assertTrue(job["success"], job)
             self.assertEqual(job["model_calls"],1)
-            rows=json.loads(job["report"])["sources"]
+            rows=job["report"]["sources"]
             self.assertEqual([x["index"] for x in rows],[1,2])
             for row in rows:
                 proof=row["report"]["dilimler"][0]["kanit"]
@@ -674,11 +845,11 @@ class ClaudeMcp(unittest.TestCase):
         full=self.finish(self.invoke("neon_media",request_id="full-joint-1",source="1.wav",additional_sources=["2.wav"],task="compare",kind="audio",allow_upload=True,max_calls=1))
         self.assertTrue(full["success"], full)
         self.assertEqual(full["model_calls"],1)
-        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in json.loads(full["report"])["sources"]],[5000,5000])
+        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in full["report"]["sources"]],[5000,5000])
 
         follow=self.finish(self.invoke("neon_revise",task="check again",request_id="audio-again",id=full["id"],allow_upload=True,max_calls=1))
         self.assertTrue(follow["success"],follow)
-        self.assertEqual(len(json.loads(follow["report"])["sources"]),2)
+        self.assertEqual(len(follow["report"]["sources"]),2)
         missing=self.finish(self.invoke("neon_media",request_id="joint-gap",source="1.wav",additional_sources=["2.wav"],task="partial-proof",kind="audio",allow_upload=True,max_calls=1))
         self.assertFalse(missing["success"], missing)
         self.assertIn("kaynak 2",missing["error"])
@@ -686,16 +857,16 @@ class ClaudeMcp(unittest.TestCase):
             subprocess.run([exe,"-v","error","-f","lavfi","-i",f"sine=frequency={200*i}:duration={i}","-ar","16000",f"{i}.wav"],env=self.env,cwd=self.project,timeout=20,check=True)
         four=self.finish(self.invoke("neon_media",request_id="full-joint-4",source="1.wav",additional_sources=["2.wav","3.wav","4.wav"],task="compare",kind="audio",allow_upload=True,max_calls=1))
         self.assertTrue(four["success"], four)
-        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in json.loads(four["report"])["sources"]],[5000,5000,3000,4000])
+        self.assertEqual([r["report"]["dilimler"][0]["kanit"]["kaynak_bitis_ms"] for r in four["report"]["sources"]],[5000,5000,3000,4000])
 
     def test_research_source_proof(self):
         self.start_offline()
         good=self.finish(self.invoke("neon_research",question="offline-example",request_id="web-read",max_calls=1))
         self.assertTrue(good["success"],good)
-        self.assertEqual(json.loads(good["report"])["claims"][0]["date"],"2026-12-28")
+        self.assertEqual(good["report"]["claims"][0]["date"],"2026-12-28")
         bad=self.finish(self.invoke("neon_research",question="missing-page",request_id="web-unopened",max_calls=1))
         self.assertFalse(bad["success"],bad)
-        unresolved=json.loads(bad["report"])
+        unresolved=bad["report"]
         self.assertEqual(unresolved["claims"],[])
         self.assertTrue(unresolved["rejected"][0]["reason"])
 
@@ -730,7 +901,7 @@ class ClaudeMcp(unittest.TestCase):
         self.assertEqual(done["model_calls"],2)
         self.assertEqual(len(done["dispatches"]),2)
         self.assertEqual(done["saved_chunks"],0)
-        pieces=json.loads(done["report"])["dilimler"]
+        pieces=done["report"]["dilimler"]
         self.assertEqual([p["onbellek"] for p in pieces],[True,False])
         self.assertTrue(all(p["kanit"]["ses"] and p["kanit"]["goruntu"] and p["okundu"] for p in pieces))
         self.assertEqual(self.invoke("neon_resume",**resume)["model_calls"],2)
@@ -750,7 +921,7 @@ class ClaudeMcp(unittest.TestCase):
         self.assertTrue(failed["can_resume"], failed)
         self.assertFalse(failed["resume_needs_budget"])
         self.assertEqual((failed["model_calls"], failed["saved_chunks"]), (2, 1))
-        partial = json.loads(failed["report"])
+        partial = failed["report"]
         self.assertEqual([r["okundu"] for r in partial["dilimler"]], [True, False])
         self.assertTrue(all(2 not in r["dilim"] for r in partial["bulgular"]))
         board = next((Path(self.temp.name)/"NeonAgy"/"studio").glob("*.bin"))
@@ -758,7 +929,7 @@ class ClaudeMcp(unittest.TestCase):
         done = self.finish(self.invoke("neon_resume", id=task["id"], request_id="audio-retry"))
         self.assertTrue(done["success"], done)
         self.assertEqual((done["model_calls"], done["call_limit"]), (3,3))
-        chunks = json.loads(done["report"])["dilimler"]
+        chunks = done["report"]["dilimler"]
         self.assertEqual([r["onbellek"] for r in chunks], [True, False])
         self.assertTrue(all(r["kanit"]["ses"] and not r["kanit"]["goruntu"] for r in chunks))
 
@@ -819,6 +990,53 @@ class ClaudeMcp(unittest.TestCase):
             self.assertTrue(self.rpc(self.call("neon_frame", **args))[0]["isError"])
         self.assertEqual(list(self.project.rglob("*.png")), [output])
 
+    def test_one_bad_time_does_not_lose_the_frames(self):
+        exe = self.local_ffmpeg()
+        self.cli("proje", "mcp", "ac")
+        folder = Path(self.temp.name) / ".kayit"
+        folder.mkdir()
+        self.cli("proje", "mcp", "klasor", "ekle", str(folder))
+        subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=2", str(folder / "shot.mp4")],
+                       env=self.env, cwd=self.project, check=True, timeout=20)
+        source = str(folder / "shot.mp4")
+        got = self.invoke("neon_frame", source=source, seconds_list=[1.25, 9, 0.5, 2], contact_sheet=True, output_dir=str(folder / "out [1]"))
+        self.assertEqual([f["seconds"] for f in got["frames"]], [1.25, 0.5, 1.85])  # the last frame starts at 1.9
+        self.assertEqual(got["frames"][2]["requested_seconds"], 2)
+        self.assertEqual((got["failed_seconds"], got["video_seconds"]), ([9], 2))
+        self.assertIn("dışında", got["failure"])
+        self.assertTrue(Path(got["contact_sheet"]).is_relative_to(folder))
+        preview = self.invoke("neon_frame", cleanup="preview")
+        self.assertEqual(len(preview["files"]), 4)
+        self.assertEqual(len(self.invoke("neon_frame", cleanup="delete", cleanup_id=preview["cleanup_id"])["files"]), 4)
+        self.assertFalse(list(folder.rglob("*.png")))
+        none = self.rpc(self.call("neon_frame", source=source, seconds_list=[7, 8]))[0]
+        self.assertTrue(none["isError"])
+        self.assertIn("Video 2 saniye", none["content"][0]["text"])
+        (self.project / "broken.mp4").write_bytes(b"not a video at all" * 40)
+        broken = self.rpc(self.call("neon_frame", source="broken.mp4", seconds=1))[0]
+        self.assertTrue(broken["isError"])
+        text = broken["content"][0]["text"]
+        self.assertIn("broken.mp4", text)
+        self.assertRegex(text, "(?i)invalid data|moov")
+        self.assertNotIn(self.temp.name, text)
+        self.assertEqual(list(self.project.glob("neon-frame-*")), [])
+
+    def test_scene_scan_says_where_it_stopped(self):
+        exe = self.local_ffmpeg()
+        self.cli("proje", "mcp", "ac")
+        # 30 one second scenes give 29 cuts.
+        subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i",
+                        "color=black:s=160x90:r=10:d=30,geq=lum='if(mod(floor(T),2),235,16)':cb=128:cr=128", "cuts.mp4"],
+                       env=self.env, cwd=self.project, check=True, timeout=25)
+        first = self.invoke("neon_frame", source="cuts.mp4", detect_scenes=True)
+        self.assertEqual((first["scenes"], first["truncated"], first["scanned_until"]), (list(range(1, 25)), True, 24))
+        rest = self.invoke("neon_frame", source="cuts.mp4", detect_scenes=True, start_seconds=first["scanned_until"])
+        self.assertEqual((rest["scenes"], rest["truncated"], rest["scanned_until"]), (list(range(25, 30)), False, 30))
+        part = self.invoke("neon_frame", source="cuts.mp4", detect_scenes=True, start_seconds=2.5, duration_seconds=3)
+        self.assertEqual((part["scenes"], part["truncated"], part["scanned_until"], part["video_seconds"]), ([3, 4, 5], False, 5.5, 30))
+        for bad in (dict(detect_scenes=True, start_seconds=40), dict(seconds=1, start_seconds=1)):
+            self.assertTrue(self.rpc(self.call("neon_frame", source="cuts.mp4", **bad))[0]["isError"])
+
     def test_media_output_policy(self):
         self.local_ffmpeg()
         self.start_offline()
@@ -830,11 +1048,12 @@ class ClaudeMcp(unittest.TestCase):
         good = self.finish(self.invoke("neon_media", request_id="safe-01", **args,
                            task="plain-proof Anahtar kelime nedir? https://example.org/docs"))
         self.assertTrue(good["success"], good)
-        self.assertIn("https://example.org/info", good["report"])
+        self.assertIn("https://example.org/info", json.dumps(good["report"]))
         self.assertIn("Anahtar", good["summary"])
+        # A paid answer loses the matching line only, and the slice is not stored.
         bad = self.finish(self.invoke("neon_media", request_id="unsafe-02", **args, task="reject-proof"))
-        self.assertFalse(bad["success"])
-        self.assertIn("credential_assignment", bad["error"])
+        self.assertTrue(bad["success"], bad["error"])
+        self.assertEqual(bad["withheld_lines"], 1)
         self.assertNotIn("NEVER_SHOW_THIS_VALUE", json.dumps(bad))
         self.assertEqual(bad["saved_chunks"], 0)
 
@@ -848,8 +1067,8 @@ class ClaudeMcp(unittest.TestCase):
         job = self.finish(self.invoke("neon_media", request_id="media-01", max_calls=2, **args))
         self.assertTrue(job["success"], job)
         self.assertEqual(len(job["dispatches"]), 2)
-        self.assertNotIn("bad partial read", job["report"])
-        piece = json.loads(job["report"])["dilimler"][0]
+        self.assertNotIn("bad partial read", json.dumps(job["report"]))
+        piece = job["report"]["dilimler"][0]
         self.assertEqual(piece["ozet"], "verified read")
         self.assertTrue(piece["kanit"]["ses"])
         self.assertFalse(piece["kanit"]["goruntu"])
@@ -859,7 +1078,7 @@ class ClaudeMcp(unittest.TestCase):
         limited = self.finish(self.invoke("neon_media", request_id="media-02", max_calls=1, **args))
         self.assertFalse(limited["success"], limited)
         self.assertEqual(limited["model_calls"], 1)
-        self.assertNotIn("bad partial read", limited.get("report", ""))
+        self.assertNotIn("bad partial read", json.dumps(limited.get("report", "")))
 
     def test_overlapping_code_requests_keep_both_ids(self):
         self.start_offline()
@@ -884,7 +1103,7 @@ class ClaudeMcp(unittest.TestCase):
                 break
         self.assertTrue(slow["dispatches"], slow)
         live = self.invoke("neon_wait", id=slow["id"], compact=True)
-        self.assertEqual(set(live), {"id", "phase", "done", "model_calls"})
+        self.assertEqual(set(live), {"id", "phase", "done", "model_calls", "wait_command"})
         self.assertFalse(live["done"])
         stopped = self.finish(self.invoke("neon_cancel", id=slow["id"]))
         self.assertFalse(stopped["success"], stopped)

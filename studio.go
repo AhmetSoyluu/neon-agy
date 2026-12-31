@@ -63,9 +63,12 @@ type entry struct {
 	ID, Label string
 }
 type board struct {
-	ProjectRoot                         string `json:",omitempty"`
-	RepairLimit                         *int   `json:",omitempty"`
-	CallLimit                           int    `json:",omitempty"`
+	Format                              int      `json:",omitempty"`
+	ProjectRoot                         string   `json:",omitempty"`
+	InputFolders                        []string `json:",omitempty"`
+	ToolFolders                         []string `json:",omitempty"`
+	RepairLimit                         *int     `json:",omitempty"`
+	CallLimit                           int      `json:",omitempty"`
 	Tasks                               []taskItem
 	History                             []entry
 	Templates                           []taskTemplate `json:",omitempty"`
@@ -77,6 +80,7 @@ type board struct {
 	Permission                          string
 }
 type automation struct {
+	brief           string
 	checkState      string
 	delegation      *delegation
 	reuse           bool
@@ -115,7 +119,7 @@ func loadPrivate(path string, v any) error {
 	}
 	raw, e := protect(data, true)
 	if e != nil || json.Unmarshal(raw, v) != nil {
-		return errors.New("şifreli kayıt okunamadı")
+		return errBadRecord
 	}
 	return nil
 }
@@ -136,6 +140,9 @@ func savePrivate(path string, v any) error {
 func (a *App) view() (board, error) {
 	var b board
 	err := loadPrivate(a.boardPath(), &b)
+	if err == nil {
+		err = a.restoreNewer(&b)
+	}
 	for i, t := range b.Tasks {
 		if t.Owner != "" && !stillRunning(t.Owner) {
 			b.Tasks[i].Owner = ""
@@ -162,7 +169,7 @@ func (a *App) alter(fn func(*board) error) error {
 	} else {
 		b.ProjectRoot = ""
 	}
-	return savePrivate(a.boardPath(), b)
+	return a.saveBoard(b)
 }
 func (b *board) log(id, label string) {
 	b.History = append([]entry{{time.Now().UnixMilli(), id, label}}, b.History...)
@@ -295,8 +302,53 @@ func (a *App) retryTask(id string) (string, error) {
 var errQueueBusy = errors.New("bu projenin görev kuyruğu zaten çalışıyor")
 
 func (a *App) lockQueue() (func(), error) {
+	names := []string{"Queue."}
+	for i := range maxProjectJobs {
+		names = append(names, fmt.Sprintf("Job%d.", i+1))
+	}
+	var held []func()
+	release := func() {
+		for _, free := range held {
+			free()
+		}
+	}
+	for _, name := range names {
+		free, e := a.lockName(name)
+		if e != nil {
+			release()
+			return nil, e
+		}
+		held = append(held, free)
+	}
+	return release, nil
+}
+
+// Delegated jobs write only to their own worktrees and branch, or to a
+// temporary copy. Several may run side by side. Each holds one place, while
+// every other operation needs all of them.
+const maxProjectJobs = 3
+
+func (a *App) lockJob() (func(), error) {
+	for i := range maxProjectJobs {
+		free, e := a.lockName(fmt.Sprintf("Job%d.", i+1))
+		if !errors.Is(e, errQueueBusy) {
+			return free, e
+		}
+	}
+	return nil, errQueueBusy
+}
+
+// A delegated job's own process takes one place. Everything else is exclusive.
+func (a *App) lockTask(id string) (func(), error) {
+	if a.delegateID != "" && a.delegateID == id {
+		return a.lockJob()
+	}
+	return a.lockQueue()
+}
+
+func (a *App) lockName(name string) (func(), error) {
 	// A mutex scoped to the project disappears even after a power loss.
-	h, e := windows.CreateMutex(nil, false, winText("Local\\Neon.Queue."+projectHash(a.project)))
+	h, e := windows.CreateMutex(nil, false, winText("Local\\Neon."+name+projectHash(a.project)))
 	if e != nil {
 		if h != 0 {
 			windows.CloseHandle(h)
@@ -344,7 +396,7 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 	}
 	defer stop()
 	worker.progress("working", "")
-	unlock, e := a.lockQueue()
+	unlock, e := a.lockTask(only)
 	if e != nil {
 		return e
 	}
@@ -480,6 +532,7 @@ func (a *App) processQueueMode(only string, resume, adapt bool, agent swarmAgent
 			phase = "başarısız"
 			if lifetime.Err() != nil {
 				phase = "kesildi"
+				e = stopReason(e)
 			}
 			worker.alert("error", 0)
 		} else {
@@ -931,9 +984,15 @@ func (a *App) templateCommand(args []string) error {
 }
 
 func (a *App) projectOptions(args []string) error {
+	if len(args) > 1 && args[0] == "mcp" && (args[1] == "klasor" || args[1] == "klasör") {
+		return a.inputFolderCommand(args[2:])
+	}
+	if len(args) > 0 && (args[0] == "arac" || args[0] == "araç") {
+		return a.toolFolderCommand(args[1:])
+	}
 	if len(args) > 0 {
 		if len(args) != 2 {
-			return errors.New("neon proje izin normal|atla|genel | butce 0–200 | duzeltme 0–5 | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
+			return errors.New("neon proje izin normal|atla|genel | butce 0–200 | duzeltme 0–5 | ajan 1|2|3|otomatik | model auto|low|medium|high | kontrol test|siki | arac liste|ekle|sil | hafiza|otomasyon|mcp|gorsel|devam ac|kapat")
 		}
 		if err := a.alter(func(b *board) error {
 			switch args[0] {

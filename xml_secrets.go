@@ -26,11 +26,14 @@ var (
 		`|\$\{\{[^{}"']*\}\}|\{\{[^{}"']*\}\}|#\{[\pL\pN_.:-]+\}|%[\pL\pN_]+%)+` +
 		`|\{(?:binding|compiledbinding|reflectionbinding|staticresource|dynamicresource|templatebinding|x:static|x:bind)(?:[ \t](?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)?\}` +
 		`|@null|@empty|""|''` +
-		`|\{[0-9]{1,2}\}|%(?:[0-9]\$)?[sd@]|__[\pL\pN_]+__|[*•●]+|x{4,}` +
-		`|[@?][\pL_]+(?:[./:][\pL_][\pL\pN_]*)+` +
+		`|\{[0-9]{1,2}\}|%(?:[0-9]\$)?[sd@]|(?-i:__[\p{Lu}_]+__)|[*•●]+|x{4,}` +
+		`|[@?](?:\+|android:)?(?:string|color|attr|style|dimen|drawable|id|integer|bool|array|font|mipmap|layout|xml|raw|menu)/[\pL_][\pL\pN_.]*` +
+		`|@(?:model|viewbag|viewdata|item|context)\.[\pL_.]+` +
 		`|true|false|yes|no|on|off|null|none|[01])$`)
 	// ${DB:kedicik99} names a real fallback. Only known prefixes may use a colon.
 	xmlFallback = regexp.MustCompile(`(?i)\$\{[^{}:]*:[^-?{}$][^{}]*\}`)
+	// ${DB_PASS-kedicik99} is the shell form. Lower case names may hold a dash.
+	xmlShell    = regexp.MustCompile(`\$\{[A-Z][A-Z0-9_]*-[^{}$]+\}`)
 	xmlPrefixed = regexp.MustCompile(`(?i)\$\{(?:env|sys|ctx|main|bundle|vault|secret|secrets|sm|ssm|java|docker|k8s|spring):[\pL\pN_./-]+\}`)
 
 	xmlCode    = regexp.MustCompile(`^(?:\.\.\.|!+|(?:await|new|typeof|async|function)[ \t]+)?(?:\(|[\pL_$][\pL_$]*(?:[?!]?\.[\pL_$][\pL\pN_$]*)*!?(?:$|\??\.?[(\[]|[ \t\r\n]+(?:\?|&&|\|\||[=!]==?|[+<>]|as |=>)))`)
@@ -420,7 +423,7 @@ func harmlessValue(name, value string, place xmlPlace) bool {
 
 func harmlessLine(name, value string, place xmlPlace) bool {
 	if xmlReference.MatchString(value) {
-		return !xmlFallback.MatchString(xmlPrefixed.ReplaceAllString(value, ""))
+		return !xmlShell.MatchString(value) && !xmlFallback.MatchString(xmlPrefixed.ReplaceAllString(value, ""))
 	}
 	if strings.HasPrefix(value, "{") && strings.HasSuffix(value, "}") && codeOnly(value[1:len(value)-1]) {
 		return true
@@ -443,7 +446,7 @@ func harmlessLine(name, value string, place xmlPlace) bool {
 	if words > 1 {
 		return field || strings.ContainsRune(".:?…", last) || interfaceName(name)
 	}
-	return xmlFieldOnly.MatchString(value) || strings.ContainsRune(":?…", last) || interfaceName(name)
+	return xmlFieldOnly.MatchString(value) || strings.ContainsRune(":…", last) || interfaceName(name)
 }
 
 // codeOnly reports an expression such as t("login.token") or item?.token. A text

@@ -243,6 +243,7 @@ type taskPatchView struct {
 	Patch     string
 	Files     []string
 	Truncated bool
+	Draft     string // why the patch is not verified
 }
 
 func sanitizePatchText(raw []byte, maxBytes int) (string, bool) {
@@ -287,26 +288,44 @@ func sanitizePatchText(raw []byte, maxBytes int) (string, bool) {
 	return cleaned[:cut], true
 }
 
+type taskPatch struct {
+	raw   []byte
+	files []string
+	// The stored patch can also be read by file or saved. The merged work of
+	// an unfinished job cannot.
+	stored bool
+	limit  int
+	draft  string // why the patch counts as unverified
+}
+
 func (a *App) taskDiff(id string) (taskPatchView, error) {
-	if !checkpointID.MatchString(id) {
-		return taskPatchView{}, errors.New("geçersiz görev kimliği")
-	}
-	b, e := a.view()
+	p, e := a.findPatch(id)
 	if e != nil {
 		return taskPatchView{}, e
 	}
+	patch, truncated := sanitizePatchText(p.raw, p.limit)
+	return taskPatchView{Patch: patch, Files: p.files, Truncated: truncated, Draft: p.draft}, nil
+}
+
+func (a *App) findPatch(id string) (taskPatch, error) {
+	if !checkpointID.MatchString(id) {
+		return taskPatch{}, errors.New("geçersiz görev kimliği")
+	}
+	b, e := a.view()
+	if e != nil {
+		return taskPatch{}, e
+	}
 	t := b.find(id)
 	if t == nil {
-		return taskPatchView{}, errors.New("görev bulunamadı")
+		return taskPatch{}, errors.New("görev bulunamadı")
 	}
-	var v verifiedPatch
-	if loadPrivate(a.patchFile(id), &v) == nil && len(v.Patch) > 0 {
+	// Show the same patch that neon_apply and neon_revise would use.
+	if v, reason, e := a.jobPatch(t); e == nil {
 		limit := 96000
-		if t.Delegate != nil && t.Delegate.PatchOnly {
+		if reason != "" || t.Delegate != nil && t.Delegate.PatchOnly {
 			limit = 144000
 		}
-		patch, truncated := sanitizePatchText(v.Patch, limit)
-		return taskPatchView{Patch: patch, Files: v.Files, Truncated: truncated}, nil
+		return taskPatch{raw: v.Patch, files: v.Files, stored: true, limit: limit, draft: reason}, nil
 	}
 	if checkpointID.MatchString(t.Workspace) && t.Base != "" {
 		dir := filepath.Join(a.root, "swarm", t.Workspace, "combined")
@@ -315,13 +334,12 @@ func (a *App) taskDiff(id string) (taskPatchView, error) {
 			common, e2 := gitText(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 			if e1 == nil && e2 == nil && sameLocalPath(expected, common) && sameLocalPath(repository(dir), dir) && !sameLocalPath(dir, a.project) {
 				if raw, x := reviewInput(dir, t.Base); x == nil && len(raw) > 0 {
-					patch, truncated := sanitizePatchText(raw, 96000)
-					return taskPatchView{Patch: patch, Files: t.Files, Truncated: truncated}, nil
+					return taskPatch{raw: raw, files: t.Files, limit: 96000, draft: "bu fark çalışma alanından okundu, denetimleri geçmiş kayıtlı yama değil"}, nil
 				}
 			}
 		}
 	}
-	return taskPatchView{}, errors.New("bu görev için kayıtlı yama bulunamadı")
+	return taskPatch{}, errors.New("bu görev için kayıtlı yama bulunamadı")
 }
 
 var errNoReason = errors.New("denetçi yamayı gerekçe yazmadan reddetti")
@@ -452,16 +470,30 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 	if e != nil {
 		return nil, nil, e
 	}
+	if e = dropModuleLinks(dir); e != nil {
+		return nil, nil, e
+	}
 	visual := staticRoot(dir)
 	seen := map[[sha256.Size]byte]int{}
 	var lastIssue string
 	limit := b.repairLimit()
+	quick := a.delegated() && a.flow.delegation.Quick
+	if quick {
+		limit = min(limit, 1)
+	}
 	var history []string
 	for round := 0; round <= limit; round++ {
 		if e = a.stage(fmt.Sprintf("Doğrulama %d/%d", round+1, limit+1)); e != nil {
 			return nil, nil, e
 		}
 		patch, names, err := collectPatch(dir, base)
+		if err != nil {
+			return nil, nil, err
+		}
+		badFormat, tidied, err := tidyFormat(dir, base)
+		if err == nil && tidied {
+			patch, names, err = collectPatch(dir, base)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -484,9 +516,15 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 		seen[key] = round + 1
 		a.flow.qualityKey = reviewKey(projectHash(a.project), t.ID, t.Task, t.Workspace, t.Base, t.StartHead, a.flow.model, b.CheckProfile, b.NoVisual, flowPlan, key)
 		issue, kind := "", "Biçim"
-		if _, err = gitText(dir, "diff", "--cached", "--check", base); err == nil {
+		if len(badFormat) > 0 {
+			err = errors.New(strings.Join(badFormat[:min(20, len(badFormat))], "\n"))
+		} else {
 			kind = "Test"
 			err = check(dir)
+			if errors.Is(err, errCheckSetup) {
+				// No repair can fix the test environment.
+				return nil, nil, err
+			}
 		}
 		if lifetime.Err() != nil {
 			return nil, nil, lifetime.Err()
@@ -502,6 +540,14 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 					label = "Biçim uygun • Test ortamı eksik"
 				case "not_found":
 					label = "Biçim uygun • Çalışan test yok"
+				case "skipped":
+					label = "Biçim uygun • Test çalıştırılmadı"
+				case "checked":
+					label = "Derleme ve biçim uygun • Test çalışmadı"
+				case "timeout":
+					label = "Biçim uygun • Test süresi doldu"
+				case "failed_before":
+					label = "Biçim uygun • Başarısız testler önceden de vardı"
 				}
 			}
 			if err = a.stage(label); err != nil {
@@ -514,7 +560,7 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 					return nil, nil, err
 				}
 			}
-			if issue == "" && !b.NoVisual && (visual != "" || staticRoot(dir) != "") {
+			if issue == "" && !quick && !b.NoVisual && (visual != "" || staticRoot(dir) != "") {
 				if err = a.stage("Görsel inceleme"); err != nil {
 					return nil, nil, err
 				}
@@ -525,8 +571,10 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 				}
 			}
 			if issue == "" {
-				if err = a.stage("Bağımsız kod incelemesi"); err != nil {
-					return nil, nil, err
+				if !quick {
+					if err = a.stage("Bağımsız kod incelemesi"); err != nil {
+						return nil, nil, err
+					}
 				}
 				if a.delegated() {
 					after, paths, err := collectPatch(dir, base)
@@ -534,13 +582,17 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 						return nil, nil, errors.New("test sırasında yama değişti, inceleme çağrısı yapılmadı")
 					}
 				}
+				approved, report := true, ""
+				// Without a reviewer the caller reads the diff, so it still
+				// has to be readable text.
 				d, x := reviewInput(dir, base)
 				if x != nil {
 					return nil, nil, x
 				}
-				approved, report, x := a.review(dir, t.Task, d, a.flow.agent)
-				if x != nil {
-					return nil, nil, x
+				if !quick {
+					if approved, report, x = a.review(dir, t.Task, d, a.flow.agent); x != nil {
+						return nil, nil, x
+					}
 				}
 				if approved {
 					if latest, err := readPageFlow(a.project); err != nil || reviewKey(latest) != reviewKey(flowPlan) {
@@ -557,7 +609,9 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 						item.Summary = report
 						item.Review = nil
 						item.ScreenChecks = nil
-						item.ReviewChunks = len(reviewChunks(t.Task, d))
+						if !quick {
+							item.ReviewChunks = len(reviewChunks(t.Task, d))
+						}
 						item.ApprovedChunks = item.ReviewChunks
 					}); x != nil {
 						return nil, nil, x
@@ -609,7 +663,25 @@ func (a *App) preparePatch(dir, base string, patch []byte, names []string) error
 	if e := a.checkAllowedFiles(names); e != nil {
 		return e
 	}
-	head, e := gitText(a.project, "rev-parse", "HEAD")
+	if a.delegated() {
+		// A cancel during the last check must still prevent the branch.
+		b, e := a.view()
+		if e != nil {
+			return e
+		}
+		t := b.find(a.flow.id)
+		if t == nil || t.Delegate == nil {
+			return errors.New("yetkili devir kaydı yok")
+		}
+		if e = t.Delegate.allowed(&b); e != nil {
+			return e
+		}
+	}
+	at := "HEAD"
+	if a.delegated() && a.flow.branch && a.flow.head != "" {
+		at = a.flow.head
+	}
+	head, e := gitText(a.project, "rev-parse", "--verify", "--end-of-options", at+"^{commit}")
 	if e != nil {
 		return e
 	}
@@ -620,7 +692,9 @@ func (a *App) preparePatch(dir, base string, patch []byte, names []string) error
 	beforeSize := 0
 	for _, p := range names {
 		path := filepath.Join(a.project, p)
-		if st, x := os.Lstat(path); x == nil {
+		if a.flow.branch {
+			// A branch leaves the working files alone. Nothing to restore.
+		} else if st, x := os.Lstat(path); x == nil {
 			if !st.Mode().IsRegular() || !unredirected(path) || st.Size() > 32<<20 {
 				return errors.New("geri alma için güvenli dosya sınırı aşıldı")
 			}
@@ -653,7 +727,7 @@ func (a *App) preparePatch(dir, base string, patch []byte, names []string) error
 	if e = savePrivate(a.patchFile(a.flow.id), v); e != nil {
 		return e
 	}
-	return a.update(a.flow.id, "Yama hazır", func(t *taskItem) { t.Files = names; t.Phase = "Uygulama" })
+	return a.update(a.flow.id, "Yama hazır", func(t *taskItem) { t.Files = names; t.Phase = "Uygulama"; a.dropDraft(t) })
 }
 func (a *App) matchesResult(v verifiedPatch) bool {
 	for i, p := range v.Files {
@@ -769,7 +843,7 @@ func (a *App) undo(id string) error {
 	return a.update(id, "Geri alındı", func(t *taskItem) { t.Phase = "geri alındı" })
 }
 func (a *App) restoreRun(id string) error {
-	releaseQueue, lockErr := a.lockQueue()
+	releaseQueue, lockErr := a.lockTask(id)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -837,7 +911,7 @@ func (a *App) recheck(id, workspace string, agent swarmAgent, check func(string)
 	return a.checkMerged(id, workspace, agent, check, false)
 }
 func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(string) error, reuse bool) error {
-	releaseQueue, lockErr := a.lockQueue()
+	releaseQueue, lockErr := a.lockTask(id)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -881,7 +955,7 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 	if e != nil || head != t.Base {
 		return errors.New("başlangıç sürümü değişti")
 	}
-	if t.StartHead != "" {
+	if t.StartHead != "" && !t.pinned() {
 		current, x := gitText(a.project, "rev-parse", "HEAD")
 		if x != nil || current != t.StartHead {
 			return errors.New("Git HEAD değişti, işlem durduruldu")
@@ -933,24 +1007,38 @@ func (a *App) checkMerged(id, workspace string, agent swarmAgent, check func(str
 	}); e != nil {
 		return e
 	}
+	var cleanErr error
 	if t.Delegate != nil {
 		check = worker.delegatedChecks(b.CheckProfile)
+		if t.Delegate.Checking {
+			known := map[string]bool{}
+			for _, name := range t.Delegate.CheckFiles {
+				known[name] = true
+			}
+			cleanErr = removeOutput(dir, known)
+		}
 	} else if a.cli != "" {
 		worker.flow.model = a.selectModelFor(t.Task, b.ModelTier)
 		if worker.flow.model != "" {
 			_ = a.update(id, "", func(x *taskItem) { x.Model = worker.flow.model })
 		}
 	}
-	patch, names, e := worker.quality(dir, head, check)
+	patch, names, e := []byte(nil), []string(nil), cleanErr
+	if e == nil {
+		patch, names, e = worker.quality(dir, head, check)
+	}
 	if e == nil {
 		e = worker.preparePatch(dir, head, patch, names)
 	}
-	if e == nil {
+	if e != nil {
+		worker.keepDraft(dir, head, e)
+	} else {
 		e = worker.deliverVerified(id, t.BranchOnly)
 	}
 	phase := "tamamlandı"
 	if e != nil {
 		phase = "başarısız"
+		e = stopReason(e)
 	}
 	err := a.update(id, phase, func(x *taskItem) {
 		x.Phase = phase

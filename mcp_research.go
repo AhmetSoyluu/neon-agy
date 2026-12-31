@@ -110,7 +110,8 @@ func (w *webProof) verifySources(fetch func(string) (string, error)) (string, er
 		Claims []webClaim `json:"claims"`
 	}
 	invalid := errors.New("AGY arama veya sayfa okuma kanıtı eksik, doğrulanamayan kaynak kullanılmadı")
-	if !w.searched || checkMCPReport(w.answer, "") != nil || json.Unmarshal([]byte(cleanJSON(w.answer)), &in) != nil || len(in.Claims) > 8 {
+	answer, _, e := withholdLines(cleanJSON(w.answer))
+	if !w.searched || e != nil || json.Unmarshal([]byte(answer), &in) != nil || len(in.Claims) > 8 {
 		return "", invalid
 	}
 	verified, rejected := []object{}, []object{}
@@ -125,6 +126,10 @@ func (w *webProof) verifySources(fetch func(string) (string, error)) (string, er
 		}
 		if !publicSource(c.URL) {
 			fail("unsafe_url")
+			continue
+		}
+		if strings.Contains(c.Claim+c.Evidence, withheldLine) {
+			fail("secret_filter")
 			continue
 		}
 		quote := strings.Join(strings.Fields(c.Evidence), " ")

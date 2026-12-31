@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +17,42 @@ import (
 	"time"
 )
 
-// Use the exact archive to exercise the updater with a mapped executable.
+// olderProgram builds this source with a lower version number. The overlay
+// leaves the source files alone.
+func olderProgram(t *testing.T, target, version string) {
+	t.Helper()
+	source, e := filepath.Abs("insights.go")
+	mustApply(t, e)
+	text, e := os.ReadFile(source)
+	mustApply(t, e)
+	line := `const currentVersion = "` + currentVersion + `"`
+	if strings.Count(string(text), line) != 1 {
+		t.Fatal("version constant moved")
+	}
+	dir := t.TempDir()
+	changed, overlay := filepath.Join(dir, "insights.go"), filepath.Join(dir, "overlay.json")
+	mustApply(t, os.WriteFile(changed, []byte(strings.Replace(string(text), line, `const currentVersion = "`+version+`"`, 1)), 0600))
+	replace := object{source: changed}
+	// The packaging folder also holds the version resource of the new program.
+	resources, e := filepath.Glob(filepath.Join(filepath.Dir(source), "*.syso"))
+	mustApply(t, e)
+	for _, name := range resources {
+		replace[name] = "" // leaves the file out
+	}
+	plan, e := json.Marshal(object{"Replace": replace})
+	mustApply(t, e)
+	mustApply(t, os.WriteFile(overlay, plan, 0600))
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-overlay", overlay, "-o", target, ".")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOTOOLCHAIN=local")
+	hideConsole(cmd)
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("%v %s", e, out)
+	}
+}
+
+// Use the exact archive to exercise the updater with a mapped executable. An
+// older program serves the session, so the update also proves that the open
+// connection continues with the new version.
 // No network access or model call is needed.
 func TestLocalReleaseRoundtrip(t *testing.T) {
 	if os.Getenv("NEON_TEST_RELEASE") != "package" {
@@ -31,7 +67,10 @@ func TestLocalReleaseRoundtrip(t *testing.T) {
 	mustApply(t, e)
 	files, e := verifiedUpdate(raw, digest)
 	mustApply(t, e)
+	const old = "0.0.1"
 	home := t.TempDir()
+	older := filepath.Join(t.TempDir(), "neon.exe")
+	olderProgram(t, older, old) // before the profile folders move
 	local := filepath.Join(home, "local")
 	dir := filepath.Join(home, ".local", "bin")
 	mustApply(t, os.MkdirAll(dir, 0700))
@@ -43,6 +82,9 @@ func TestLocalReleaseRoundtrip(t *testing.T) {
 		mustApply(t, os.WriteFile(filepath.Join(dir, n), b, 0600))
 	}
 	mustApply(t, os.WriteFile(filepath.Join(dir, updateDestinations[2]), []byte("previous"), 0600))
+	previous, e := os.ReadFile(older)
+	mustApply(t, e)
+	mustApply(t, os.WriteFile(filepath.Join(dir, "neon.exe"), previous, 0600))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	proc := exec.CommandContext(ctx, filepath.Join(dir, "neon.exe"), "mcp")
@@ -60,18 +102,30 @@ func TestLocalReleaseRoundtrip(t *testing.T) {
 			proc.Wait()
 		}
 	}()
-	ping := func(id int) {
-		_, e := fmt.Fprintf(input, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/list\"}\n", id)
-		mustApply(t, e)
+	expect := func(want string) {
+		t.Helper()
 		line, e := reader.ReadString('\n')
 		mustApply(t, e)
-		if !strings.Contains(line, "neon_status") {
-			t.Fatal("MCP unavailable")
+		if !strings.Contains(line, want) {
+			t.Fatalf("missing %s in %.300s", want, line)
 		}
 	}
-	ping(1)
+	ask := func(id int, method, want string) {
+		t.Helper()
+		_, e := fmt.Fprintf(input, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":%q,\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n", id, method)
+		mustApply(t, e)
+		if want != "" {
+			expect(want)
+		}
+	}
+	ask(1, "initialize", `"version":"`+old+`"`)
+	ask(2, "tools/list", "neon_status")
 	mustApply(t, switchPayload(dir, files, func(root string) error { return checkCLI(root, currentVersion) }))
-	ping(2)
+	// The first request after the update already gets the new program.
+	ask(3, "initialize", "")
+	expect("notifications/tools/list_changed")
+	expect(`"version":"` + currentVersion + `"`)
+	ask(4, "tools/list", "neon_status")
 	for name, data := range files {
 		h, e := payloadDigest(filepath.Join(dir, name))
 		mustApply(t, e)

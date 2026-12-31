@@ -372,6 +372,8 @@ func TestDotnetResultClassification(t *testing.T) {
 		"Test run summary: Passed!\n  total: 3\n  failed: 0\n  succeeded: 3\n  skipped: 0\n  duration: 1s 2ms\n":                   3,
 		"Passed!  - Failed: 0, Passed: 4, Skipped: 0\nTest summary: total: 4, failed: 0, succeeded: 4, skipped: 0, duration: 1.0s": 4,
 		"succeeded: 9": 0,
+		"Failed!  - Failed: 1, Passed: 0, Skipped: 0, Total: 1":                              1,
+		"Test run summary: Failed!\n  total: 3\n  failed: 1\n  succeeded: 2\n  duration: 1s": 3,
 	} {
 		if n := scanDotnet(log).tests(); n != want {
 			t.Errorf("%d for %q", n, log)
@@ -495,8 +497,8 @@ func main() {
 	old := checkTimeout
 	checkTimeout = 300 * time.Millisecond
 	defer func() { checkTimeout = old }()
-	if got, err := verifyCommands(t.TempDir(), "", "dotnet test"); got.state != "failed" || !errors.Is(err, errCheckTimeout) {
-		t.Error(got.state, err)
+	if got, err := verifyCommands(t.TempDir(), "", "dotnet test"); got.state != "timeout" || err != nil || !strings.Contains(got.note, "test_timeout_seconds") {
+		t.Error(got.state, got.note, err)
 	}
 }
 
@@ -724,14 +726,14 @@ func TestFolderReviewNeverApprovesUnreadChange(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		before, after map[string]string
-		approved      bool
+		approved      string
 		reviews       int
 		want          string
 	}{
-		{"only unsafe", map[string]string{"F.resx": "<value>ok</value>\n"}, map[string]string{"F.resx": secret}, false, 0, "1 dosya incelenemedi"},
-		{"added unsafe", map[string]string{"a.txt": "x\n"}, map[string]string{"a.txt": "y\n", "F.resx": secret}, false, 1, "1 dosya incelenemedi"},
-		{"same unsafe", map[string]string{"a.txt": "x\n", "F.resx": secret}, map[string]string{"a.txt": "y\n", "F.resx": secret}, true, 1, "ok"},
-		{"emptied", map[string]string{"auth.go": "package auth\n", "e.py": ""}, map[string]string{"auth.go": "", "e.py": ""}, true, 1, "ok"},
+		{"only unsafe", map[string]string{"F.resx": "<value>ok</value>\n"}, map[string]string{"F.resx": secret}, "null", 0, "1 dosya incelenemedi"},
+		{"added unsafe", map[string]string{"a.txt": "x\n"}, map[string]string{"a.txt": "y\n", "F.resx": secret}, "null", 1, "1 dosya incelenemedi"},
+		{"same unsafe", map[string]string{"a.txt": "x\n", "F.resx": secret}, map[string]string{"a.txt": "y\n", "F.resx": secret}, "true", 1, "ok"},
+		{"emptied", map[string]string{"auth.go": "package auth\n", "e.py": ""}, map[string]string{"auth.go": "", "e.py": ""}, "true", 1, "ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := folderFixture(t)
@@ -746,7 +748,7 @@ func TestFolderReviewNeverApprovesUnreadChange(t *testing.T) {
 			mustApply(t, a.runDelegation(id, r.agent, nil))
 			job := jobStatus(t, a, id)
 			raw, _ := json.Marshal(job["report"])
-			if len(r.reviews) != tc.reviews || !strings.Contains(string(raw), fmt.Sprintf("approved\\\":%v", tc.approved)) && !strings.Contains(string(raw), fmt.Sprintf(`"approved":%v`, tc.approved)) || !strings.Contains(string(raw), tc.want) {
+			if len(r.reviews) != tc.reviews || !strings.Contains(string(raw), fmt.Sprintf("approved\\\":%s", tc.approved)) && !strings.Contains(string(raw), fmt.Sprintf(`"approved":%s`, tc.approved)) || !strings.Contains(string(raw), tc.want) {
 				t.Fatal(len(r.reviews), string(raw))
 			}
 			if tc.name == "emptied" && !strings.Contains(r.reviews[0], "-package auth") {

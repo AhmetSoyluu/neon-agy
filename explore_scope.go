@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -28,12 +29,22 @@ type exploreCoverage struct {
 	Status                     string
 	Largest                    []folderSize
 	Skips                      map[string][]string
+	Refused                    []refusedFile `json:",omitempty"`
+}
+
+// refusedFile tells where the secret filter found something, never what.
+type refusedFile struct {
+	File  string `json:"file"`
+	Rule  string `json:"rule"`
+	Lines []int  `json:"lines,omitempty"`
+	Pages []int  `json:"pages,omitempty"`
 }
 
 type sourceCandidate struct {
 	Name    string
 	Text    []byte
 	Symbols []string
+	Path    string // only for a file from an approved folder
 }
 
 type searchInventory struct {
@@ -46,6 +57,20 @@ func (c *exploreCoverage) skip(reason, name string) {
 		name = "[korumalı ad]"
 	}
 	c.Skips[reason] = append(c.Skips[reason], name)
+}
+
+const maxRefused = 10
+
+func (c *exploreCoverage) refuse(name string, hit *secretError) {
+	c.skip("secret", name)
+	if len(c.Refused) == maxRefused {
+		return
+	}
+	row := refusedFile{File: name, Rule: hit.Rule, Lines: hit.Lines}
+	if hit.Paged {
+		row.Lines, row.Pages = nil, hit.Lines
+	}
+	c.Refused = append(c.Refused, row)
 }
 
 func skipTree(name string) bool {
@@ -146,6 +171,10 @@ func visitDir(full, name string) bool {
 func safeStart(root, base string) bool {
 	if base == "" {
 		return true
+	}
+	// A short 8.3 name hides the real name from the checks below.
+	if !strings.EqualFold(longPathSpelling(filepath.Join(root, base)), filepath.Join(longPathSpelling(root), base)) {
+		return false
 	}
 	p := root
 	parts := strings.Split(base, "/")
@@ -261,11 +290,15 @@ var declaredSymbol = regexp.MustCompile(`(?i)^\s*(?:(?:pub|export|public|private
 var methodSymbol = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|virtual|inline|internal|override|final)\s+)*[\w.<>\[\]*]+\s+([a-zA-Z_]\w{1,90})\s*\(`)
 var titleSymbol = regexp.MustCompile(`^\s*#{1,6}\s+([^#]{2,96})`)
 
+// maxSymbols is the number of names that one file gives to the planner when
+// the whole catalogue fits.
+const maxSymbols = 400
+
 func symbols(name string, data []byte) []string {
 	var out []string
 	ext := strings.ToLower(path.Ext(name))
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if len(out) >= 32 {
+		if len(out) >= maxSymbols {
 			break
 		}
 		line = short(line, 300)
@@ -287,29 +320,105 @@ func symbols(name string, data []byte) []string {
 	return out
 }
 
-func indexSources(root string, paths []string) (*searchInventory, error) {
+// splitScope separates absolute paths from project patterns. An absolute path
+// inside the project is only another spelling. Any other one has to be a file
+// that localInput accepts from an approved folder.
+func splitScope(roots, paths []string) (patterns []string, files []sourceCandidate, err error) {
+	for i, p := range paths {
+		if !filepath.IsAbs(p) {
+			patterns = append(patterns, p)
+			continue
+		}
+		if clean := filepath.Clean(p); !foreignVolume(roots[0], p) && insideRoot(roots[0], clean) {
+			rel, e := filepath.Rel(roots[0], clean)
+			if e != nil || !filepath.IsLocal(rel) {
+				rel, e = filepath.Rel(canonical(roots[0]), canonical(clean))
+			}
+			if e != nil {
+				return nil, nil, fmt.Errorf("paths %d geçersiz", i+1)
+			}
+			// Only a folder that the search leaves out needs its own approval.
+			rel = filepath.ToSlash(rel)
+			if out := protectedName(rel) || slices.ContainsFunc(strings.Split(rel, "/"), skipTree); !out || !approvedBelow(roots, clean) {
+				patterns = append(patterns, rel)
+				continue
+			}
+		}
+		file, label, _, e := localDocument(roots, p)
+		if e == nil && !documentType(label) {
+			e = errors.New("desteklenmeyen dosya türü")
+		}
+		if e == nil && hasSecret(path.Base(label)) {
+			e = errors.New("dosya adı gizli değere benziyor. Dosyayı kısa bir adla kopyalayıp onu verin")
+		}
+		if e != nil {
+			return nil, nil, fmt.Errorf("paths %d: %w", i+1, e)
+		}
+		if slices.ContainsFunc(files, func(f sourceCandidate) bool { return strings.EqualFold(f.Path, file) }) {
+			continue
+		}
+		label = uniqueLabel(label, func(label string) bool {
+			return slices.ContainsFunc(files, func(f sourceCandidate) bool { return strings.EqualFold(f.Name, label) })
+		})
+		files = append(files, sourceCandidate{Name: label, Path: file})
+	}
+	if len(paths) > 32 {
+		return nil, nil, errors.New("en çok 32 yol verilebilir")
+	}
+	if len(patterns) > 0 {
+		_, err = compilePaths(patterns)
+	}
+	return patterns, files, err
+}
+
+func indexSources(roots, paths []string) (*searchInventory, error) {
 	inv := &searchInventory{exploreCoverage: &exploreCoverage{Skips: map[string][]string{}}}
-	files, e := inv.scope(root, paths)
+	patterns, files, e := splitScope(roots, paths)
 	if e != nil {
 		return inv, e
 	}
+	inv.Total = len(files)
+	if len(files) == 0 || len(patterns) > 0 {
+		names, e := inv.scope(roots[0], patterns)
+		if e != nil || inv.NeedsPaths {
+			return inv, e
+		}
+		for _, name := range names {
+			// A project folder can have the name of an approved one.
+			if i := slices.IndexFunc(files, func(f sourceCandidate) bool { return strings.EqualFold(f.Name, name) }); i >= 0 {
+				files[i].Name = uniqueLabel(name, func(label string) bool {
+					return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, label) }) || slices.ContainsFunc(files, func(f sourceCandidate) bool { return strings.EqualFold(f.Name, label) })
+				})
+			}
+		}
+		for _, name := range names {
+			files = append(files, sourceCandidate{Name: name})
+		}
+	}
 	total := 0
-	for _, name := range files {
+	for _, f := range files {
 		if e = lifetime.Err(); e != nil {
 			return inv, e
 		}
-		if protectedName(name) || credentialRule(name) != "" || emailRE.MatchString(name) || hasSecret(path.Base(name)) {
+		name := f.Name
+		// localDocument has checked an outside file below its approved folder.
+		if f.Path == "" && protectedName(name) || credentialRule(name) != "" || emailRE.MatchString(name) || hasSecret(path.Base(name)) {
 			inv.skip("protected", name)
 			continue
 		}
-		if !mapAllowed(name) && !textTypes.MatchString(path.Ext(name)) {
+		if !documentType(name) {
 			inv.skip("unsupported", name)
 			continue
 		}
-		p, e := projectMediaPath(root, name)
-		if e != nil {
-			inv.skip("unreadable", name)
-			continue
+		p := f.Path
+		if p == "" {
+			if st, x := os.Stat(filepath.Join(roots[0], filepath.FromSlash(name))); x == nil && st.Mode().IsRegular() && st.Size() == 0 {
+				continue // nothing to read, so nothing is missing either
+			}
+			if p, e = projectMediaPath(roots[0], name); e != nil {
+				inv.skip("unreadable", name)
+				continue
+			}
 		}
 		st, e := os.Stat(p)
 		if e != nil {
@@ -325,6 +434,10 @@ func indexSources(root string, paths []string) (*searchInventory, error) {
 			return inv, errors.New("inceleme kapsamını paths ile daraltın (128 MiB)")
 		}
 		data, e := readDocument(p)
+		if hit := (*secretError)(nil); errors.As(e, &hit) {
+			inv.refuse(name, hit) // PDF and DOCX text is checked while reading
+			continue
+		}
 		if e != nil {
 			inv.skip("unreadable", name)
 			continue
@@ -333,11 +446,17 @@ func indexSources(root string, paths []string) (*searchInventory, error) {
 		if total > 128<<20 {
 			return inv, errors.New("inceleme kapsamını paths ile daraltın (128 MiB)")
 		}
-		if credentialRule(string(data)) != "" {
-			inv.skip("secret", name)
+		if rule := credentialRule(string(data)); rule != "" {
+			hit := &secretError{Rule: rule}
+			if len(inv.Refused) < maxRefused {
+				hit.Lines = secretLines(string(data)) // costs more than the check itself
+			}
+			inv.refuse(name, hit)
 			continue
 		}
-		inv.Files = append(inv.Files, sourceCandidate{name, data, symbols(name, data)})
+		passedText.Store(documentDigest(data), true)
+		f.Text, f.Symbols = data, symbols(name, data)
+		inv.Files = append(inv.Files, f)
 	}
 	inv.Eligible = len(inv.Files)
 	return inv, nil
@@ -384,6 +503,9 @@ func (d *delegation) coverageFields(out object, all bool) {
 	if len(c.Largest) > 0 {
 		out["largest_folders"] = c.Largest
 	}
+	if len(c.Refused) > 0 {
+		out["refused_files"] = c.Refused
+	}
 	if c.IndexTruncated {
 		out["index_truncated"] = true
 	}
@@ -410,5 +532,6 @@ func (d *delegation) exportReport() ([]byte, error) {
 	}
 	d.coverageFields(obj, true)
 	obj["files_read"], obj["truncated_files"] = d.FilesRead, d.Truncated
+	d.readCounts(obj, true)
 	return json.Marshal(obj)
 }

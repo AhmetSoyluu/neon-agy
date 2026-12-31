@@ -102,8 +102,8 @@ func (a *App) collectWorker(dir, base string, scope []string, r *swarmResult) er
 		return errors.New("uzman yaması 16 MB sınırını aşıyor")
 	}
 	for _, p := range r.paths {
-		if !filepath.IsLocal(p) || sensitive(p) {
-			return errors.New("korunan dosya değiştirildi")
+		if !filepath.IsLocal(p) || sensitive(p) || a.delegated() && a.flow.delegation.PatchOnly && protectedName(p) {
+			return errors.New("korumalı adı olan bir dosya oluşturuldu veya değiştirildi. Görevde başka bir dosya adı isteyin")
 		}
 		if len(scope) > 0 && !matchesScopeDigests(p, scope) {
 			return fmt.Errorf("izinli dosya kapsamı dışına çıktı: %q", p)
@@ -145,7 +145,7 @@ func (a *App) saveWorker(plan *workerPlan, i int, role string, r *swarmResult) e
 	})
 }
 
-const workerInstruction = "Yalnız bu çalışma kopyasında verilen bölümü uygula. Dosyalar için yalnız read_file, view_file ve yerleşik dosya düzenleme araçlarını kullan. Komut çalıştırma, run_command kullanma. Başka klasöre yazma. Git komutu, ağ, dağıtım, paket indirme veya dış işlem yapma. Sonucu kısaca bildir.\n"
+const workerInstruction = "Yalnız bu çalışma kopyasında verilen bölümü uygula. Dosyalar için yalnız read_file, view_file ve yerleşik dosya düzenleme araçlarını kullan. Dosya bulmak ve içinde aramak için list_dir, find_by_name ve grep_search kullanabilirsin. Komut çalıştırma, run_command kullanma. Başka klasöre yazma. Git komutu, ağ, dağıtım, paket indirme veya dış işlem yapma. Sonucu kısaca bildir.\n"
 
 func (a *App) workerPrompt(role, part string) string {
 	task := part + a.taskContext(part)
@@ -354,7 +354,11 @@ func (a *App) readWorkerJournal(id string, adapt bool) (*workerPlan, error) {
 			return nil, errors.New("uzman yaması geçersiz")
 		}
 	}
-	head, err := gitText(a.project, "rev-parse", "--verify", "HEAD")
+	at := "HEAD"
+	if t.pinned() && !adapt {
+		at = plan.Head
+	}
+	head, err := gitText(a.project, "rev-parse", "--verify", "--end-of-options", at+"^{commit}")
 	if err != nil || (!adapt && head != plan.Head) {
 		return nil, fmt.Errorf("Git HEAD değişti. Yeni bir görev başlatın veya ayrı bir dal için neon kuyruk uyarla %s kullanın", id)
 	}

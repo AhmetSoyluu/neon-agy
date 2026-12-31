@@ -8,13 +8,16 @@ import (
 
 func TestImagePromptHidesNamesInQuestion(t *testing.T) {
 	spec := imageSpec{Files: []imageSource{{Path: "C:\\example\\demo left.png"}, {Path: "C:\\example\\right.jpg"}}}
-	text := spec.prompt("Compare C:/example/demo left.png to RIGHT.JPG and explain.")
+	text := spec.prompt("Compare C:/example/demo left.png to RIGHT.JPG and explain.", imageTurn{files: []int{0, 1}, want: []int{0, 1}, parts: 1})
 	for _, name := range []string{"example", "demo left.png", "right.jpg"} {
 		if strings.Contains(strings.ToLower(text), name) {
 			t.Fatalf("leaked name %q", name)
 		}
 	}
-	if _, _, e := spec.report(`{"images":[{"index":1,"evidence":"left"},{"index":2,"evidence":"right"}]}`); e == nil {
+	part := &imagePart{}
+	turn := imageTurn{files: []int{0, 1}, want: []int{0, 1}, parts: 1}
+	spec.absorb(part, turn, `{"images":[{"index":1,"evidence":"left"},{"index":2,"evidence":"right"}]}`, []bool{true, true})
+	if rows, _ := spec.open(part, turn.want); len(rows) != 2 {
 		t.Error("missing answer accepted")
 	}
 }

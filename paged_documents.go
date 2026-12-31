@@ -179,8 +179,8 @@ func pageText(name string, data []byte) ([]byte, error) {
 	if e != nil || len(data) > docLimit || len(bytes.TrimSpace(data)) == 0 || !utf8.Valid(data) {
 		return nil, errUnreadable
 	}
-	if err := checkMCPContent("belge metni", string(data)); err != nil {
-		return nil, err
+	if err := checkDocument(name, string(data)); err != nil {
+		return nil, fmt.Errorf("belge metni reddedildi: %w", err)
 	}
 	return data, nil
 }
@@ -196,30 +196,26 @@ func hasPagedInput(d *delegation) bool {
 	}
 	return false
 }
-func pageRows(root, source string) ([]excerpt, error) {
+
+// pageRows gives the first window of every document. sourceText repeats the
+// checks, because a document can change after the request.
+func pageRows(roots []string, source string) ([]excerpt, error) {
 	var saved []consultInput
 	if json.Unmarshal([]byte(source), &saved) != nil || len(saved) == 0 || len(saved) > maxConsultFiles {
 		return nil, errUnreadable
 	}
 	var rows []excerpt
-	for _, r := range saved {
-		data, e := sourceText(root, r.Name)
-		if e != nil || documentDigest(data) != r.Digest {
-			return nil, errors.New("belge değişti veya erişilemiyor")
+	for i, r := range saved {
+		data, e := sourceDocument(roots, r.Name, r.Path)
+		if e != nil {
+			return nil, fmt.Errorf("belge %d kullanılamıyor: %w", i+1, e)
 		}
-		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-		used, last := 0, 0
-		for _, l := range lines {
-			used += len(l) + 1
-			if used > maxConsultText+1 {
-				break
-			}
-			last++
+		if documentDigest(data) != r.Digest {
+			return nil, fmt.Errorf("belge %d istekten sonra değişti, yeni istek gönderin: %s", i+1, r.Name)
 		}
-		if last == 0 {
-			return nil, errUnreadable
-		}
-		rows = append(rows, excerpt{r.Name, r.Digest, 1, last, last < len(lines)})
+		src := splitSource(data)
+		last := src.fill(1, len(src.text))
+		rows = append(rows, excerpt{Name: r.Name, Path: r.Path, Digest: r.Digest, First: 1, Last: last, Truncated: last < len(src.text), doc: i + 1})
 	}
 	return rows, nil
 }

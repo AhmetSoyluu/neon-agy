@@ -313,7 +313,7 @@ func TestMediaReportPagination(t *testing.T) {
 	a := gitFixture(t)
 	allowDelegate(t, a)
 	id := submitTest(t, a, toolArgs{RequestID: "pages.01", Task: "question", Mode: "consult"})
-	answer := strings.Repeat("Öç🌍", 4200)
+	answer := strings.Repeat("Öç🌍", 9000)
 	mustApply(t, a.runDelegation(id, func(*App, string, string) (string, error) { return answer, nil }, nil))
 	b, e := a.view()
 	mustApply(t, e)

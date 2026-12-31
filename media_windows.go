@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -179,6 +180,16 @@ func neonSkill(args []string) error {
 	return publishClaudeSkill(config, "", args[0], "neon", neonSkillBody)
 }
 
+// Every /neon guide that was ever shipped, with LF line ends. Add the current
+// one before changing it, or "neon claude kur" takes it for a personal edit.
+var shippedGuides = []string{
+	"a7f99878263580b8cbc7f9f81d2223a1f797bfb0801421aae82fcff109f91994",
+	"25ff42ffa30a89506221d13aff55e4964a59143f0117fdd38d5f735b8915c443", // 6.2.1
+	"35c58d3547af43add61e74dd23f27d0c445b666abf9e2933a14358d82108bcfb",
+	"2676cee6514f4b53f2748205521c17ab62a38f47129758f49634674ee68bbba3", // 6.3.2
+	"c3f4323cce54acd69e1d2fd10917f3cc08ecdde0b27011dcd4ae1dacbb98841f", // 6.3.3 to 6.3.5
+}
+
 func publishClaudeSkill(config, exe, action, name string, body []byte) error {
 	dir := filepath.Join(config, "skills", name)
 	target := filepath.Join(dir, "SKILL.md")
@@ -201,9 +212,7 @@ func publishClaudeSkill(config, exe, action, name string, body []byte) error {
 		// remain protected even if the user changed a single line.
 		prior := fmt.Sprintf("%x", sha256.Sum256(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n"))))
 		switch {
-		case name == "neon" && action == "kur" && (prior == "a7f99878263580b8cbc7f9f81d2223a1f797bfb0801421aae82fcff109f91994" ||
-			prior == "25ff42ffa30a89506221d13aff55e4964a59143f0117fdd38d5f735b8915c443" ||
-			prior == "35c58d3547af43add61e74dd23f27d0c445b666abf9e2933a14358d82108bcfb"):
+		case name == "neon" && action == "kur" && slices.Contains(shippedGuides, prior):
 			if err := updateLegacySkill(dir, target, old, body); err != nil {
 				return err
 			}
