@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -26,6 +27,8 @@ type checkLog struct {
 	allowed bool // and it counts that as a success
 	over    bool // too many failures to compare
 	limit   time.Duration
+	cause   string // first line that looks like the reason of a crash
+	last    string // last line with text
 
 	file     string            // last file heading of jest, eslint or Node
 	summary  bool              // inside the closing failure list of Node
@@ -36,6 +39,7 @@ type checkLog struct {
 
 	lastMissing string
 	stack       bool              // inside the "Require stack" of Node
+	usage       bool              // pytest did not accept its own options
 	blocked     map[string]string // test file to the package that it lacks
 }
 
@@ -97,6 +101,10 @@ var missingPart = []*regexp.Regexp{
 	regexp.MustCompile(`can't find crate for .([\w-]+).`),
 	regexp.MustCompile(`couldn't find (?:the |an? )?(?:plugin|config) "([^"]+)"`),
 }
+
+// A setting of a pytest plugin that is not installed. A program under test may
+// print such a line too, so it only counts right after pytest's own usage line.
+var missingPlugin = regexp.MustCompile(`: error: unrecognized arguments: (--?[\w-]+)`)
 
 // The command interpreter reports an unknown program in the language of
 // Windows, and its letters may arrive in an old code page.
@@ -233,6 +241,12 @@ func (l *checkLog) add(text string) {
 }
 
 func (l *checkLog) text(s string) {
+	if strings.TrimSpace(s) != "" {
+		l.last = s
+		if l.cause == "" && causeLine.MatchString(s) {
+			l.cause = s
+		}
+	}
 	_, _ = l.tail.Write([]byte(s + "\n"))
 	// No pattern needs more of a line than this.
 	s = s[:min(len(s), 2000)]
@@ -274,7 +288,7 @@ func (l *checkLog) text(s string) {
 		return
 	case strings.HasPrefix(s, "====="):
 		l.current, l.section, l.unitText = "", "", false
-	case first(unitFailure) != "":
+	case first(unitFailure) != "" && !strings.HasPrefix(first(unitFailure), "usage: "):
 		l.fail(first(unitFailure), "")
 		l.unitText = true
 	case first(pytestSection) != "":
@@ -395,6 +409,13 @@ func (l *checkLog) look(s string) {
 		return
 	}
 	l.stack = false
+	if m := missingPlugin.FindStringSubmatch(s); m != nil && l.usage && l.count == 0 {
+		if l.missing == nil {
+			l.missing = map[string]bool{}
+		}
+		l.missing[m[1]] = true
+	}
+	l.usage = strings.HasPrefix(s, "ERROR: usage: ")
 	for _, group := range [][]*regexp.Regexp{missingPart, missingProgram} {
 		for _, pattern := range group {
 			if m := pattern.FindStringSubmatch(s); m != nil {
@@ -418,9 +439,32 @@ func (l *checkLog) look(s string) {
 		}
 		l.missing["node_modules"] = true
 	}
+	if strings.Contains(s, "Network access disabled by the environment") {
+		if l.missing == nil {
+			l.missing = map[string]bool{}
+		}
+		l.missing["packageManager alanındaki sürüm"] = true // Corepack may not download it
+	}
 }
 
 // failures and absent drop the run folder, so two runs compare.
+var causeLine = regexp.MustCompile(`(?i)^\s*(panic|fatal|error|hata|uncaught|unhandled|[\w.]*(error|exception))\b.*[:!]`)
+
+// reason quotes the line that says why a tool stopped, or else its last one.
+func (l *checkLog) reason(folders ...string) string {
+	line := cmp.Or(l.cause, l.last)
+	for _, dir := range folders {
+		if dir != "" {
+			line = dropFolder(dir)(line)
+		}
+	}
+	// A cut secret would no longer look like one, so check the whole line.
+	if line == "" || hasSecret(line) || credentialRule(line) != "" || emailRE.MatchString(line) {
+		return ""
+	}
+	return " Çıktıdan: " + short(line, 200)
+}
+
 func (l *checkLog) failures(root string) ([]string, map[string]string) {
 	drop := dropFolder(root)
 	details := map[string]string{}

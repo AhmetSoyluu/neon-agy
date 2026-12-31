@@ -1,12 +1,12 @@
 <p align="center"><img src="panel/mark.png" width="90" alt="Neon"></p>
 
-# Neon Hesap Merkezi 6.4.1
+# Neon Hesap Merkezi 6.4.2
 
 Windows’ta aynı kişiye ait en fazla üç Google hesabıyla Antigravity CLI kullanın. Panelde her hesabın kalan kotasını ve yenilenme zamanını izleyin. Otomatik geçiş açıkken Neon, kota sınırına ulaşan hesabın yerine sıradaki uygun hesapla kayıtlı konuşmayı sürdürmeyi dener. İki hesapla kullanım için üçüncü yuvayı boş bırakabilirsiniz.
 
 **`neon`** proje klasöründe Antigravity terminalini, **`neon panel`** masaüstü uygulamasını açar. Terminali kullanırken panel kapalı kalabilir. Normal `agy` komutu ve daha önce açılmış oturumlar bağımsız çalışır.
 
-[6.4.1](docs/6.4.1-mcp.md) kod incelemesinin onay kuralını sıkılaştırır. [Neon MCP 6.4.0 değişiklikleri](docs/6.4.0-mcp.md) hızlı kod işini, sonucu uygulama ve geri almayı, taslakları, test sonuçlarını, tam okumayı ve yeni bekleme komutunu açıklar. [6.3.5 kılavuzu](docs/6.3.5-mcp.md) gizli değer süzgecindeki eklemeleri açıklar. [6.3.4 kılavuzu](docs/6.3.4-mcp.md) XML içindeki gizli değerleri ve .NET ortam hatasını açıklar. [6.3.3 kılavuzu](docs/6.3.3-mcp.md) uzun kod görevlerini, sonuç alanlarını ve .NET denetimini açıklar. [6.3.2 kılavuzu](docs/6.3.2-mcp.md) gizli değer süzgecini anlatır. [6.3.1 kılavuzu](docs/6.3.1-mcp.md) büyük projelerde arama, kapsam ve kanıt alanları, sahne tespiti ve hata durumlarını açıklar. [6.3 temel örnekleri](docs/6.3.0-mcp.md) belge inceleme, kayıt karşılaştırma, puanlama, çoklu bekleme ve sınırlandırılmış kod devrini gösterir.
+[6.4.2](docs/6.4.2-mcp.md) testleri pytest, vitest ve pnpm ile güvenilir çalıştırır. [6.4.1](docs/6.4.1-mcp.md) kod incelemesinin onay kuralını sıkılaştırır. [Neon MCP 6.4.0 değişiklikleri](docs/6.4.0-mcp.md) hızlı kod işini, sonucu uygulama ve geri almayı, taslakları, test sonuçlarını, tam okumayı ve yeni bekleme komutunu açıklar. [6.3.5 kılavuzu](docs/6.3.5-mcp.md) gizli değer süzgecindeki eklemeleri açıklar. [6.3.4 kılavuzu](docs/6.3.4-mcp.md) XML içindeki gizli değerleri ve .NET ortam hatasını açıklar. [6.3.3 kılavuzu](docs/6.3.3-mcp.md) uzun kod görevlerini, sonuç alanlarını ve .NET denetimini açıklar. [6.3.2 kılavuzu](docs/6.3.2-mcp.md) gizli değer süzgecini anlatır. [6.3.1 kılavuzu](docs/6.3.1-mcp.md) büyük projelerde arama, kapsam ve kanıt alanları, sahne tespiti ve hata durumlarını açıklar. [6.3 temel örnekleri](docs/6.3.0-mcp.md) belge inceleme, kayıt karşılaştırma, puanlama, çoklu bekleme ve sınırlandırılmış kod devrini gösterir.
 
 ## Hızlı başlangıç
 

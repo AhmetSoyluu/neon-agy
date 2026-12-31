@@ -67,26 +67,12 @@ func (c *checker) commands() ([]checkCmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	fallback, err := pythonChecks(c.dir)
+	result, err := c.pythonCommands(detected)
 	if err != nil {
 		return nil, err
 	}
-	var result []checkCmd
-	covered := false
-	for _, cmd := range detected {
-		cmd.Argv = plainScript(cmd.Argv)
-		if cmd.Argv[0] == "python" && cmd.Dir == c.dir {
-			if cmd.Argv[2] == "pytest" {
-				covered = true
-			}
-			if cmd.Argv[2] == "unittest" && len(fallback) > 0 {
-				continue
-			}
-		}
-		result = append(result, cmd)
-	}
-	if !covered {
-		result = append(result, fallback...)
+	for i := range result {
+		result[i].Argv = plainScript(result[i].Argv)
 	}
 	// An unconfigured Node project may still contain built-in node:test
 	// suites. Do not guess an external runner for Jest/Vitest scripts.
@@ -105,7 +91,8 @@ func plainScript(argv []string) []string {
 	if len(argv) > 2 && argv[0] == "node" && filepath.Base(argv[1]) == "npm-cli.js" {
 		return append([]string{"npm"}, argv[2:]...)
 	}
-	name := strings.TrimSuffix(strings.ToLower(filepath.Base(argv[0])), ".cmd")
+	name := strings.ToLower(filepath.Base(argv[0]))
+	name = strings.TrimSuffix(name, filepath.Ext(name))
 	if name == "pnpm" || name == "yarn" {
 		return append([]string{name}, argv[1:]...)
 	}
@@ -162,6 +149,14 @@ func (c *checker) verify() (verification, error) {
 		}
 	}
 	missingPytest := false
+	var idle []string
+	noTests := func(cmd checkCmd) {
+		if cmd.Part {
+			idle = append(idle, c.title(cmd))
+		} else {
+			raise("not_found", "Çalıştırılabilir test bulunamadı")
+		}
+	}
 	for len(cmds) > 0 {
 		cmd := cmds[0]
 		cmds = cmds[1:]
@@ -188,8 +183,10 @@ func (c *checker) verify() (verification, error) {
 		log.count = count
 		result.count += count
 		if err != nil && len(cmd.Argv) > 2 && cmd.Argv[2] == "pytest" && log.missing["pytest"] {
-			if more, e := pythonChecks(cmd.Dir); e == nil && len(more) > 0 {
-				missingPytest = true
+			if more, lost, e := c.withoutPytest(cmd); e == nil && (len(more) > 0 || lost) {
+				if missingPytest = true; lost {
+					raise("env_error", absentNote(map[string]bool{"pytest": true}))
+				}
 				cmds = append(more, cmds...)
 				continue
 			}
@@ -221,7 +218,7 @@ func (c *checker) verify() (verification, error) {
 			raise("checked", "Derleme veya biçim denetimi geçti, test çalışmadı.")
 			continue
 		case err == nil && (log.empty || alwaysCounts(cmd.Argv)):
-			raise("not_found", "Çalıştırılabilir test bulunamadı")
+			noTests(cmd)
 			continue
 		case err == nil:
 			raise("passed", "")
@@ -236,7 +233,7 @@ func (c *checker) verify() (verification, error) {
 				continue
 			}
 		} else if log.empty && count == 0 && len(log.order) == 0 && len(log.missing) == 0 {
-			raise("not_found", "Çalıştırılabilir test bulunamadı")
+			noTests(cmd)
 			continue
 		}
 		v := c.judge(cmd, log, err)
@@ -246,6 +243,9 @@ func (c *checker) verify() (verification, error) {
 			return result, v.err
 		}
 		raise(v.state, v.note)
+	}
+	if len(idle) > 0 && result.count == 0 {
+		raise("not_found", "")
 	}
 	if missingPytest {
 		switch result.state {
@@ -260,6 +260,9 @@ func (c *checker) verify() (verification, error) {
 	}
 	if result.state == "passed" && !missingPytest {
 		result.note = ""
+		if len(idle) > 0 {
+			result.note = "Şu komut hiç test çalıştırmadı: " + listNames(idle) + "."
+		}
 	}
 	if result.state == "env_error" && c.unlinked {
 		result.note += " Projenin node_modules klasörü bu kopyaya bağlanamadı."
@@ -345,7 +348,7 @@ func (c *checker) judge(cmd checkCmd, log *checkLog, why error) checkVerdict {
 	case lacking || len(names) == 0 && len(absent) > 0:
 		return checkVerdict{state: "env_error", note: absentNote(absent), before: before}
 	case len(names) == 0:
-		return checkVerdict{state: "failed_before", note: "Test komutu değiştirilmemiş kopyada da başarısız. Hangi testlerin başarısız olduğu çıktıdan okunamadı, bu yüzden yeni bir hata gizli kalmış olabilir. Testleri kendiniz çalıştırın."}
+		return checkVerdict{state: "failed_before", note: "Test komutu değiştirilmemiş kopyada da başarısız. Hangi testlerin başarısız olduğu çıktıdan okunamadı, bu yüzden yeni bir hata gizli kalmış olabilir. Testleri kendiniz çalıştırın." + log.reason(c.dir, c.project)}
 	}
 	note := "Değişiklikten önce de başarısızdı: " + listNames(before) + ". "
 	if log.count < base.log.count || log.count == 0 && !onlyChecks(cmd.Argv) && !c.onlyCheckScript(cmd) {
@@ -412,7 +415,11 @@ func (c *checker) unchanged(cmd checkCmd) *baseRun {
 	if left, ok := workLeft(); ok && left < 6*time.Minute {
 		return nil
 	}
-	if _, err = os.Lstat(root); err != nil {
+	if _, err = os.Lstat(filepath.Join(root, ".git")); err != nil {
+		// Git may have left some files when it removed the last one.
+		if dropModuleLinks(root) != nil || removeTree(root) != nil {
+			return nil
+		}
 		if _, err = c.app.worktree(filepath.Dir(root), "baseline", c.base); err != nil {
 			return nil
 		}
@@ -425,6 +432,17 @@ func (c *checker) unchanged(cmd checkCmd) *baseRun {
 	}()
 	run := &baseRun{root: root, log: &checkLog{}, dotnet: &dotnetLog{}}
 	cmd.Dir = filepath.Join(root, rel)
+	if cmd.Files > 0 {
+		// The old files next to a new one may hold an old failure.
+		first := len(cmd.Argv) - cmd.Files
+		old := slices.DeleteFunc(slices.Clone(cmd.Argv[first:]), func(p string) bool {
+			_, e := os.Stat(filepath.Join(cmd.Dir, p))
+			return e != nil
+		})
+		if len(old) > 0 {
+			cmd.Argv = append(slices.Clone(cmd.Argv[:first]), old...)
+		}
+	}
 	if _, err = os.Stat(cmd.Dir); err != nil || addedInput(cmd.Argv, filepath.Join(c.dir, rel), cmd.Dir) {
 		// The folder or test file is new. Nothing in it can be an old failure.
 		c.seen[key] = run
@@ -504,11 +522,7 @@ func (c *checker) execute(cmd checkCmd, root string) (log *checkLog, build *dotn
 	folders, programs := c.folders, ""
 	cmd.Timeout = c.timeLeft()
 	log.limit = cmd.Timeout
-	// pnpm would run "pnpm install" first, as the copy has no node_modules.
-	cmd.Env = []string{"NO_COLOR=1", "CARGO_TERM_COLOR=never", "pnpm_config_verify_deps_before_run=false"}
-	if argv[0] == "pnpm" {
-		cmd.Env = append(cmd.Env, "npm_config_verify_deps_before_run=false") // before version 11
-	}
+	cmd.Env = []string{"NO_COLOR=1", "CARGO_TERM_COLOR=never"}
 	if c.project != "" {
 		if python := projectPython(c.project, rel); python != "" {
 			folders = append([]string{filepath.Dir(python)}, folders...)
@@ -531,7 +545,7 @@ func (c *checker) execute(cmd checkCmd, root string) (log *checkLog, build *dotn
 				}
 			}()
 			// Without the packages the unchanged copy fails in the same way.
-			c.unlinked = c.unlinked || e != nil
+			c.unlinked = c.unlinked || e != nil || modules != nil && modules.cut
 			if modules != nil && e == nil && !modules.empty {
 				// pnpm and yarn only look for programs in the package itself.
 				c.deps, programs = true, filepath.Join(modules.dir, ".bin")+string(os.PathListSeparator)
@@ -555,9 +569,31 @@ func (c *checker) execute(cmd checkCmd, root string) (log *checkLog, build *dotn
 	return log, build, err
 }
 
+// readablePytest keeps the totals and the names of failures. A second -q, for
+// example from addopts, hides the totals and "-r N" hides the names.
+func readablePytest(args []string) []string {
+	args = slices.Clone(args)
+	has := func(letter string) bool {
+		return slices.ContainsFunc(args[2:], func(s string) bool {
+			return strings.HasPrefix(s, "-") && !strings.HasPrefix(s, "--") && strings.Contains(s, letter)
+		})
+	}
+	if !has("v") {
+		args = append(args, "--verbosity=0")
+	}
+	if !has("r") {
+		args = append(args, "-rfE")
+	}
+	// One file that cannot be read must not hide the results of the others.
+	return append(args, "--continue-on-collection-errors")
+}
+
 // resolveCommand finds the program and asks it for output that can be read.
 func resolveCommand(argv []string, dir, stop string, folders []string) ([]string, error) {
 	args := argv[1:]
+	if len(args) > 1 && args[0] == "-m" && args[1] == "pytest" {
+		args = readablePytest(args) // Python may be the full path of a .venv
+	}
 	switch argv[0] {
 	case "go":
 		if args[0] == "test" {
@@ -655,7 +691,7 @@ func (c *checker) uninstalled(cmd checkCmd, absent, gone map[string]bool) []stri
 	var out []string
 	var own func(string) bool
 	for name := range absent {
-		if gone[name] || strings.HasPrefix(name, ".") || filepath.IsAbs(name) {
+		if gone[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") || filepath.IsAbs(name) {
 			continue
 		}
 		parts := strings.SplitN(name, "/", 3)

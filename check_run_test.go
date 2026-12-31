@@ -119,6 +119,67 @@ func TestUnreadableFailureInBothCopiesIsNotRepaired(t *testing.T) {
 	checkOutcome(t, a, toolArgs{TestCommand: "npm test"}, nil, nil, outcomeWant{state: "failed_before", note: "okunamadı"})
 }
 
+// The task asks for what a test forbids, so the repair takes it back.
+func TestRepairThatRevertsEverythingSaysSo(t *testing.T) {
+	needNode(t)
+	calc := "exports.add=(a,b)=>a+b\n"
+	a := commitFiles(t, map[string]string{"calc.js": calc, "a.test.js": "require('node:test')('sum',()=>{if(require('./calc').add(2,3)!==5)throw new Error('sum is wrong')})\n"})
+	var repairs []string
+	agent := writer(t, &repairs, map[string]string{"calc.js": "exports.add=(a,b)=>a-b\n"}, map[string]string{"calc.js": calc})
+	id := submitTest(t, a, toolArgs{Task: "yap", RequestID: "geri.0001", MaxCalls: 8, TestCommand: "node --test"})
+	err := a.runDelegation(id, func(w *App, role, prompt string) (string, error) {
+		out, err := agent(w, role, prompt)
+		if role == "swarm" {
+			// Nothing else may stay behind.
+			extra, _ := filepath.Glob(filepath.Join(w.cwd, "part-*.txt"))
+			for _, file := range extra {
+				err = errors.Join(err, os.Remove(file))
+			}
+		}
+		return out, err
+	}, nil)
+	job := jobStatus(t, a, id)
+	if text := fmt.Sprint(job["error"]); err == nil || job["success"] == true || !strings.Contains(text, "tümüyle geri aldı") || !strings.Contains(text, "sum is wrong") {
+		t.Fatal(err, job)
+	}
+}
+
+// A tool that crashes names no test. The note must still say why it stopped.
+func TestUnreadableFailureNamesTheReason(t *testing.T) {
+	needNode(t)
+	a := commitFiles(t, map[string]string{"package.json": `{"scripts":{"test":"node run.js"}}`, "run.js": "console.log('panic: cannot open '+__dirname+'\\\\lib.d.ts');console.log('goroutine 1');process.exit(2)\n"})
+	job, _ := checkOutcome(t, a, toolArgs{TestCommand: "npm test"}, nil, nil, outcomeWant{state: "failed_before", note: `Çıktıdan: panic: cannot open .\lib.d.ts`})
+	if strings.Contains(fmt.Sprint(job["test_note"]), "goroutine") {
+		t.Fatal(job["test_note"])
+	}
+	for text, want := range map[string]string{
+		"": "", "\nbir\niki\n\n": " Çıktıdan: iki", "TypeError: x is not a function\n    at a.js:1\n": " Çıktıdan: TypeError: x is not a function",
+		"0 errors\nbitti\n": " Çıktıdan: bitti", "error: password: 1234\n": "", "Error: cannot connect to postgres://app:S3cr3tPw@localhost:5432/db\n": "", "Error: login failed for Server=db;Uid=sa;Pwd=Hunter2x;\n": "", "error: no mailbox a.b@example.org\n": "", "error: " + strings.Repeat("a b ", 47) + "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2Rl\n": "", "error: " + strings.Repeat("a b ", 99): " Çıktıdan: error: " + strings.Repeat("a b ", 48) + "a…",
+	} {
+		if got := readLog(text).reason("", t.TempDir()); got != want {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}
+
+// A new test file must not make the old failures of its neighbours look new.
+func TestOldFailuresNextToANewTestFile(t *testing.T) {
+	needTool(t, "python")
+	const old = "import unittest\nclass A(unittest.TestCase):\n    def test_old(self): self.fail('x')\n    def test_ok(self): pass\n"
+	a := commitFiles(t, map[string]string{"test_a.py": old})
+	checkOutcome(t, a, toolArgs{}, map[string]string{"test_b.py": "import unittest\nclass B(unittest.TestCase):\n    def test_new(self): pass\n"}, nil,
+		outcomeWant{state: "failed_before", before: []string{"test_old (test_a.A.test_old)"}})
+}
+
+// A file with helpers only must not cost the others their result.
+func TestPartWithoutTestsIsNamed(t *testing.T) {
+	needTool(t, "python")
+	a := commitFiles(t, map[string]string{"a/tests/test_a.py": "import unittest\nclass A(unittest.TestCase):\n    def test_a(self): pass\n", "a/tests/testutil.py": "class Helper:\n    pass\n"})
+	checkOutcome(t, a, toolArgs{}, nil, nil, outcomeWant{state: "passed", passed: true, note: `Şu komut hiç test çalıştırmadı: python -m unittest discover -s a\tests -p testutil.py.`})
+	b := commitFiles(t, map[string]string{"a/tests/testutil.py": "class Helper:\n    pass\n"})
+	checkOutcome(t, b, toolArgs{}, nil, nil, outcomeWant{state: "not_found", note: "Çalıştırılabilir test bulunamadı"})
+}
+
 // The live case: no packages in the project and a tool that is not in PATH.
 // Neither can be repaired by a model.
 func TestMissingPackageOrToolNeverStartsRepair(t *testing.T) {

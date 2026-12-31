@@ -606,6 +606,8 @@ type checkCmd struct {
 	Argv    []string
 	Env     []string      // added to the environment of this process
 	Timeout time.Duration // 0 means checkTimeout
+	Files   int           // so many arguments at the end are test files that Neon found
+	Part    bool          // Neon split the tests, and a part may hold none
 }
 
 func detectChecks(dir string) ([]checkCmd, error) {
@@ -622,8 +624,10 @@ func nodeScriptArgv(d string, exists func(string) bool, lookPath func(string) (s
 		runArgs = []string{"run", script}
 	}
 	if exists("pnpm-lock.yaml") {
-		if p, err := lookPath("pnpm.cmd"); err == nil {
-			return append([]string{p}, runArgs...), nil
+		for _, name := range []string{"pnpm.cmd", "pnpm.exe"} {
+			if p, err := lookPath(name); err == nil {
+				return append([]string{p}, runArgs...), nil
+			}
 		}
 	}
 	if exists("yarn.lock") {
@@ -730,6 +734,17 @@ func runChecksFor(dir, profile string, out io.Writer) error {
 var checkTimeout = 5 * time.Minute
 var errCheckTimeout = errors.New("test süresi doldu")
 
+// pnpm would run "pnpm install" first, as the copy has no node_modules. pnpm
+// and Corepack also download the version that "packageManager" names.
+func nothingInstalled(chk checkCmd) []string {
+	env := []string{"COREPACK_ENABLE_NETWORK=0", "pnpm_config_verify_deps_before_run=false", "pnpm_config_pm_on_fail=ignore"}
+	raw, _ := os.ReadFile(filepath.Join(chk.Dir, "package.json"))
+	if bytes.Contains(raw, []byte("pnpm")) || strings.HasPrefix(strings.ToLower(filepath.Base(chk.Argv[0])), "pnpm") { // before version 11
+		env = append(env, "npm_config_verify_deps_before_run=false", "npm_config_manage_package_manager_versions=false", "npm_config_package_manager_strict=false")
+	}
+	return env
+}
+
 func runCheckList(commands []checkCmd, out io.Writer) error {
 	if len(commands) == 0 {
 		fmt.Println("  Neon • Test komutu bulunamadı. Git yaması ve biçim kontrol edildi.")
@@ -745,6 +760,7 @@ func runCheckList(commands []checkCmd, out io.Writer) error {
 		cmd.Dir = chk.Dir
 		cmd.Env = append(os.Environ(), "CI=1", "GIT_TERMINAL_PROMPT=0", "PYTHONDONTWRITEBYTECODE=1",
 			"DOTNET_CLI_UI_LANGUAGE=en", "DOTNET_NOLOGO=1", "MSBUILDDISABLENODEREUSE=1", "UseSharedCompilation=false")
+		cmd.Env = append(cmd.Env, nothingInstalled(chk)...)
 		cmd.Env = append(cmd.Env, chk.Env...)
 		cmd.Stdout, cmd.Stderr = out, out
 		// A server that a test left open must not hold up a finished check or

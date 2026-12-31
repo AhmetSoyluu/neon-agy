@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -27,8 +32,10 @@ import (
 // tool writes stays out of the project, a workspace package can point to its
 // changed source instead of the user's copy, and Git never sees a link.
 const (
-	moduleDir  = "node_modules"
-	moduleMark = ".neon-links" // says that Neon made the folder
+	moduleDir   = "node_modules"
+	moduleMark  = ".neon-links" // says that Neon made the folder
+	packageDir  = ".neon-packages"
+	launcherDir = ".neon-programs"
 )
 
 var errForeignModules = errors.New("bu node_modules klasörü Neon'a ait değil")
@@ -37,6 +44,7 @@ type linkedModules struct {
 	dir    string   // the folder next to the worktree
 	inside []string // links in the worktree, for configs that name node_modules by path
 	empty  bool     // the project has no packages
+	cut    bool     // too many packages to link them all
 }
 
 func isLink(path string) bool {
@@ -196,33 +204,48 @@ func (m *linkedModules) remove() error {
 			failed = errors.Join(failed, retryRemove(func() error { return os.Remove(link) }))
 		}
 	}
-	_ = retryRemove(func() error { return removeModules(m.dir) })
+	// The mark must stay as long as a link does, or no later run looks for it.
+	if failed == nil {
+		_ = retryRemove(func() error { return removeModules(m.dir) })
+	}
 	return failed
 }
 
 // dropModuleLinks clears what a killed process left behind. work is one of
-// Neon's own worktrees.
+// Neon's own worktrees. All worktrees of a run share one folder of packages, so
+// the links of the others go too. No link outlives that folder.
 func dropModuleLinks(work string) error {
-	m := &linkedModules{dir: filepath.Join(filepath.Dir(work), moduleDir)}
-	// A link in the worktree never outlives this folder.
+	home := filepath.Dir(work)
+	if final, err := finalPath(home); err == nil {
+		home = final // the links name it in this spelling
+	}
+	m := &linkedModules{dir: filepath.Join(home, moduleDir)}
 	if _, err := os.Lstat(filepath.Join(m.dir, moduleMark)); err != nil {
 		return nil
 	}
-	err := filepath.WalkDir(work, func(path string, entry os.DirEntry, err error) error {
+	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if entry.Name() == ".git" && entry.IsDir() {
+		if entry.IsDir() && (entry.Name() == ".git" || path == m.dir) {
 			return filepath.SkipDir
 		}
 		if entry.Name() == moduleDir && isLink(path) {
-			if target, e := os.Readlink(path); e == nil && sameLocalPath(target, m.dir) {
-				m.inside = append(m.inside, path)
+			if target, e := os.Readlink(path); e == nil {
+				if rel, e := filepath.Rel(m.dir, target); e == nil && filepath.IsLocal(rel) {
+					m.inside = append(m.inside, path)
+				}
 			}
 		}
 		return nil
 	})
-	return errors.Join(err, m.remove())
+	if err != nil {
+		return err
+	}
+	return m.remove()
 }
 
 // Dot folders hold caches and generated files. A tool that finds none makes its
@@ -260,6 +283,10 @@ func linkModules(project, work, dir string) (*linkedModules, error) {
 			return nil, errors.New("çalışma alanı proje klasörüyle iç içe")
 		}
 	}
+	// Links of a killed run would look like packages of the worktree.
+	if err = dropModuleLinks(work); err != nil {
+		return nil, err
+	}
 	var levels, sources []string
 	named := false
 	for r := rel; ; r = filepath.Dir(r) {
@@ -288,7 +315,14 @@ func linkModules(project, work, dir string) (*linkedModules, error) {
 	if err = os.WriteFile(filepath.Join(m.dir, moduleMark), nil, 0600); err != nil {
 		return m, err
 	}
-	seen := map[string]bool{}
+	more, seen, err := m.linkPackages(project, work, rel)
+	if err != nil {
+		return m, err
+	}
+	for _, dir := range sources {
+		delete(seen, strings.ToLower(dir)) // a package may use the folder of the root by a link
+	}
+	sources = append(sources, more...)
 	for i := 0; i < len(sources); i++ {
 		if key := strings.ToLower(sources[i]); seen[key] {
 			continue
@@ -316,6 +350,104 @@ func linkModules(project, work, dir string) (*linkedModules, error) {
 	return m, nil
 }
 
+// linkPackages gives each package below the started folder a node_modules of
+// its own, as in the project. It returns further folders for the shared one and
+// those that must stay out of it: a package may not find what only its
+// neighbour has.
+func (m *linkedModules) linkPackages(project, work, rel string) (more []string, own map[string]bool, err error) {
+	own = map[string]bool{}
+	var packages []string
+	packages, m.cut = workspacePackages(project, work, rel)
+	type part struct {
+		source, into string
+		more         []string
+		err          error
+	}
+	parts := make([]part, len(packages))
+	var wait sync.WaitGroup
+	gate := make(chan struct{}, 8) // mostly small launcher files
+	for i, r := range packages {
+		wait.Go(func() {
+			gate <- struct{}{}
+			defer func() { <-gate }()
+			p := &parts[i]
+			if p.source, p.err = finalPath(filepath.Join(project, r, moduleDir)); p.err != nil {
+				return
+			}
+			// Node looks for a node_modules folder in the real path too.
+			p.into = filepath.Join(m.dir, packageDir, strconv.Itoa(i), moduleDir)
+			if p.err = os.MkdirAll(p.into, 0700); p.err == nil {
+				p.more, p.err = m.offer(project, work, p.source, p.into)
+			}
+		})
+	}
+	wait.Wait()
+	for i, r := range packages {
+		p := parts[i]
+		if p.err != nil {
+			return nil, nil, p.err
+		}
+		m.empty = false
+		more = append(more, p.more...)
+		link := filepath.Join(work, r, moduleDir)
+		err := newJunction(p.into, link)
+		if errors.Is(err, os.ErrExist) {
+			// An earlier check left a cache there. Only a tracked file stays.
+			tracked, e := gitOutput(work, "", nil, 1<<20, "ls-files", "-z", "--", ":(literal)"+filepath.ToSlash(filepath.Join(r, moduleDir)))
+			if e != nil || len(tracked) > 0 {
+				more = append(more, p.source)
+				continue
+			}
+			if err = removeTree(link); err == nil {
+				err = newJunction(p.into, link)
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		m.inside = append(m.inside, link)
+		own[strings.ToLower(p.source)] = true
+	}
+	return more, own, nil
+}
+
+// workspacePackages lists the packages below a folder whose scripts may start
+// theirs, for example "pnpm -r test". Only those with installed packages count.
+func workspacePackages(project, work, rel string) (out []string, cut bool) {
+	raw, _ := os.ReadFile(filepath.Join(work, rel, "package.json"))
+	if _, err := os.Stat(filepath.Join(work, rel, "pnpm-workspace.yaml")); err != nil && !otherPackages.Match(raw) {
+		return nil, false
+	}
+	list, err := gitOutput(filepath.Join(work, rel), "", nil, 4<<20, "ls-files", "-z", "--", "*package.json")
+	if err != nil {
+		return nil, false
+	}
+	for name := range strings.SplitSeq(string(list), "\x00") {
+		dir := filepath.Dir(filepath.FromSlash(name))
+		if path.Base(name) != "package.json" || dir == "." || !filepath.IsLocal(dir) || strings.Contains(`\`+strings.ToLower(dir)+`\`, `\`+moduleDir+`\`) || !unredirected(filepath.Join(work, rel, dir)) {
+			continue
+		}
+		r := filepath.Join(rel, dir)
+		if own, e := os.Stat(filepath.Join(project, r, moduleDir)); e != nil || !own.IsDir() || !holdsPackages(filepath.Join(project, r, moduleDir)) || holdsPackages(filepath.Join(work, r, moduleDir)) {
+			continue
+		}
+		if len(out) == 300 {
+			return out, true
+		}
+		out = append(out, r)
+	}
+	return out, false
+}
+
+// inCopy tells where a package of the project itself lies in the copy.
+func inCopy(project, work, target string) (string, bool) {
+	rel, err := filepath.Rel(project, target)
+	if err != nil || !filepath.IsLocal(rel) || strings.Contains(`\`+strings.ToLower(rel)+`\`, `\`+moduleDir+`\`) {
+		return target, false
+	}
+	return filepath.Join(work, rel), true
+}
+
 func (m *linkedModules) offer(project, work, source, into string) ([]string, error) {
 	entries, err := os.ReadDir(source)
 	if err != nil {
@@ -336,8 +468,11 @@ func (m *linkedModules) offer(project, work, source, into string) ([]string, err
 			if err = os.Mkdir(dst, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 				return nil, err
 			}
+			if isLink(dst) {
+				continue // a deeper folder offered it as a whole, and behind it lie user files
+			}
 			if name == ".bin" {
-				err = copyLaunchers(target, dst)
+				err = copyLaunchers(project, work, target, dst)
 			} else {
 				var found []string
 				found, err = m.offer(project, work, target, dst)
@@ -357,9 +492,9 @@ func (m *linkedModules) offer(project, work, source, into string) ([]string, err
 			}
 			// A workspace package lies in the project itself. Use the copy
 			// under test, or the check would read the unchanged source.
-			if rel, e := filepath.Rel(project, target); e == nil && filepath.IsLocal(rel) && !strings.Contains(`\`+strings.ToLower(rel)+`\`, `\`+moduleDir+`\`) {
+			if copied, ok := inCopy(project, work, target); ok {
 				more = append(more, filepath.Join(target, moduleDir))
-				target = filepath.Join(work, rel)
+				target = copied
 			}
 		}
 		if st, e := os.Stat(target); e != nil || !st.IsDir() {
@@ -378,8 +513,11 @@ func (m *linkedModules) offer(project, work, source, into string) ([]string, err
 	return kept, nil
 }
 
+// A launcher of a workspace package that starts a program of a folder above.
+var climbingLauncher = regexp.MustCompile(`((?:%~dp0|%dp0%|\$basedir)[\\/]?)((?:\.\.[\\/]){2,}[^"';:\r\n]+)`)
+
 // The launchers are small files that find their package by a relative path.
-func copyLaunchers(from, to string) error {
+func copyLaunchers(project, work, from, to string) error {
 	entries, err := os.ReadDir(from)
 	if err != nil {
 		return err
@@ -393,6 +531,17 @@ func copyLaunchers(from, to string) error {
 			continue
 		}
 		data, e := os.ReadFile(filepath.Join(from, entry.Name()))
+		data = climbingLauncher.ReplaceAllFunc(data, func(hit []byte) []byte {
+			part := climbingLauncher.FindSubmatch(hit)
+			rel := climb(project, work, filepath.Dir(to), filepath.Join(from, filepath.FromSlash(string(part[2]))))
+			if rel == "" {
+				return hit
+			}
+			if !bytes.Contains(part[2], []byte(`\`)) {
+				rel = filepath.ToSlash(rel)
+			}
+			return append(bytes.Clone(part[1]), rel...)
+		})
 		if e == nil {
 			e = os.WriteFile(dst, data, 0600)
 		}
@@ -401,6 +550,27 @@ func copyLaunchers(from, to string) error {
 		}
 	}
 	return nil
+}
+
+// climb links the folder of such a program below the node_modules folder that
+// holds the launcher. The way there is then the same through every link, and it
+// stays relative, as the command interpreter misreads some letters of a path.
+func climb(project, work, modules, target string) string {
+	if strings.EqualFold(filepath.Base(target), moduleDir) {
+		return "" // a search path and no program
+	}
+	dir, err := finalPath(filepath.Dir(target))
+	if err != nil {
+		return ""
+	}
+	dir, _ = inCopy(project, work, dir)
+	name := filepath.Join(launcherDir, fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(strings.ToLower(dir)))))
+	if link := filepath.Join(modules, name); !isLink(link) {
+		if os.MkdirAll(filepath.Dir(link), 0700) != nil || newJunction(dir, link) != nil {
+			return ""
+		}
+	}
+	return filepath.Join("..", name, filepath.Base(target))
 }
 
 var modulePath = regexp.MustCompile(`(?:^|["'\s=(])(?:(?:\.\.?[/\\]+)+|<rootDir>/)?node_modules[/\\]`)
@@ -459,14 +629,18 @@ func packageProgram(name, dir, stop string) (string, error) {
 // projectPython finds the virtual environment next to the checked folder.
 func projectPython(project, rel string) string {
 	for r := rel; filepath.IsLocal(r); r = filepath.Dir(r) {
-		for _, name := range []string{".venv", "venv"} {
-			exe := filepath.Join(project, r, name, "Scripts", "python.exe")
-			if st, err := os.Stat(exe); err == nil && st.Mode().IsRegular() {
-				return exe
-			}
+		if exe := ownPython(project, r); exe != "" || r == "." {
+			return exe
 		}
-		if r == "." {
-			break
+	}
+	return ""
+}
+
+func ownPython(project, rel string) string {
+	for _, name := range []string{".venv", "venv"} {
+		exe := filepath.Join(project, rel, name, "Scripts", "python.exe")
+		if st, err := os.Stat(exe); project != "" && err == nil && st.Mode().IsRegular() {
+			return exe
 		}
 	}
 	return ""

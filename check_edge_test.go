@@ -215,7 +215,7 @@ func TestCleanupRemovesALoneLinkFolder(t *testing.T) {
 // The programs are not here, so this checks what they look at.
 func TestChecksNeverInstallPackages(t *testing.T) {
 	needNode(t)
-	look := `const e=process.env,ok=require('fs').existsSync('../node_modules')&&e.pnpm_config_verify_deps_before_run==='false'&&e.npm_config_verify_deps_before_run==='false';console.log(ok?'# tests 1':'# tests 0')`
+	look := `const e=process.env,ok=require('fs').existsSync('../node_modules')&&e.pnpm_config_verify_deps_before_run==='false'&&e.npm_config_verify_deps_before_run==='false'&&e.pnpm_config_pm_on_fail==='ignore'&&e.npm_config_manage_package_manager_versions==='false'&&e.npm_config_package_manager_strict==='false'&&e.COREPACK_ENABLE_NETWORK==='0';console.log(ok?'# tests 1':'# tests 0')`
 	c, base := edgeCheck(t, map[string]string{"package.json": `{"scripts":{"test":"x"}}`}, nil, "pnpm test")
 	writeTree(t, base, map[string]string{"tool/pnpm.cmd": "@node \"%~dp0pnpm.js\"\r\n", "tool/pnpm.js": look})
 	if got, err := c.verify(); err != nil || got.state != "passed" || got.deps != "" {

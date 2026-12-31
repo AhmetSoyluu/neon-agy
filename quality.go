@@ -497,8 +497,13 @@ func (a *App) quality(dir, base string, check func(string) error) ([]byte, []str
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(patch) == 0 || len(patch) > 16<<20 {
-			return nil, nil, errors.New("boş veya 16 MB üzerinde yama")
+		switch {
+		case len(patch) > 16<<20:
+			return nil, nil, errors.New("yama 16 MB sınırını aşıyor")
+		case len(patch) == 0 && lastIssue != "":
+			return nil, nil, fmt.Errorf("düzeltme değişikliği tümüyle geri aldı, teslim edilecek bir şey kalmadı. Görev ile testler çelişiyor olabilir. Son sorun: %s", short(lastIssue, 500))
+		case len(patch) == 0:
+			return nil, nil, errors.New("teslim edilecek değişiklik yok")
 		}
 		for _, p := range names {
 			if flowPlan != nil && strings.EqualFold(filepath.Clean(p), pageFlowFile) {
